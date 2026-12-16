@@ -1,0 +1,15 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Local models & generated audio
+assets/*.onnx
+assets/*.onnx.json
+assets/*.wav
+models/
+
+# Runtime & user data
+*.log
+.env
+chats/
