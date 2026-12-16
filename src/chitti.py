@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+import collections
+import datetime
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import wave
+from pathlib import Path
+
+import numpy as np
+import ollama
+import sounddevice as sd
+from faster_whisper import WhisperModel
+from faster_whisper.vad import get_vad_model
+
+from executor import route_command
+
+ROOT = Path(__file__).resolve().parent.parent
+HUD_SCRIPT = ROOT / "src" / "hud.py"
+INTRO_WAV = ROOT / "assets" / "chitti_intro.wav"
+PIPER_BIN = ROOT / ".venv" / "bin" / "piper"
+PIPER_MODEL = ROOT / "assets" / "en_US-ryan-medium.onnx"
+CHATS_DIR = ROOT / "chats"
+LOCK_FILE = Path("/tmp/chitti-2.0.lock")
+
+SAMPLE_RATE = 16000
+BLOCK_SIZE = 512
+IDLE_TIMEOUT = 10.0
+SPEECH_END_SILENCE = 1.0
+MAX_UTTERANCE_SEC = 20.0
+NUM_BARS = 16
+
+VAD_START_PROB = 0.55
+VAD_END_PROB = 0.35
+VAD_START_HITS = 2
+
+
+def resolve_input_device():
+    override = os.environ.get("CHITTI_MIC_DEVICE")
+    if override is not None and override.strip() != "":
+        return int(override) if override.isdigit() else override
+    devices = sd.query_devices()
+    for preferred in ("pipewire", "default"):
+        for idx, dev in enumerate(devices):
+            if dev["max_input_channels"] > 0 and dev["name"].lower() == preferred:
+                return idx
+    return None
+
+
+def compute_fft_bars(chunk, sample_rate, gain=14.0):
+    if chunk.size == 0:
+        return [0.06] * NUM_BARS
+    mono = chunk[:, 0] if chunk.ndim > 1 else chunk
+    windowed = mono * np.hanning(len(mono))
+    spectrum = np.abs(np.fft.rfft(windowed))
+    freqs = np.fft.rfftfreq(len(mono), d=1.0 / sample_rate)
+    band_edges = np.geomspace(80.0, min(4200.0, sample_rate / 2.0), NUM_BARS + 1)
+    bars = []
+    for i in range(NUM_BARS):
+        mask = (freqs >= band_edges[i]) & (freqs < band_edges[i + 1])
+        val = float(np.mean(spectrum[mask])) if np.any(mask) else 0.0
+        level = min(1.0, max(0.06, np.log1p(val * gain) / 2.0))
+        bars.append(round(level, 3))
+    return bars
+
+
+class HudBridge:
+    def __init__(self):
+        self.proc = subprocess.Popen(
+            ["/usr/bin/python", str(HUD_SCRIPT)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
+
+    def send(self, state=None, label=None, bars=None, caption=None):
+        if self.proc.poll() is not None or self.proc.stdin is None:
+            return
+        payload = {}
+        if state is not None:
+            payload["state"] = state
+        if label is not None:
+            payload["label"] = label
+        if bars is not None:
+            payload["bars"] = bars
+        if caption is not None:
+            payload["caption"] = caption
+        try:
+            self.proc.stdin.write(json.dumps(payload) + "\n")
+            self.proc.stdin.flush()
+        except BrokenPipeError:
+            pass
+
+    def close(self):
+        if self.proc.poll() is not None:
+            return
+        try:
+            if self.proc.stdin is not None:
+                self.proc.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
+                self.proc.stdin.flush()
+                self.proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            self.proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            self.proc.terminate()
+
+
+def ollama_ready():
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=0.5) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def start_ollama():
+    if ollama_ready():
+        return None
+    env = os.environ.copy()
+    env.update(
+        {
+            "OLLAMA_FLASH_ATTENTION": "1",
+            "OLLAMA_KV_CACHE_TYPE": "q8_0",
+            "OLLAMA_NUM_PARALLEL": "1",
+            "OLLAMA_KEEP_ALIVE": "0",
+        }
+    )
+    log_file = open("/tmp/chitti-ollama.log", "w", encoding="utf-8")
+    proc = subprocess.Popen(
+        ["ollama", "serve"],
+        env=env,
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
+    )
+    for _ in range(40):
+        if ollama_ready():
+            break
+        time.sleep(0.15)
+    return proc
+
+
+def stop_ollama(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=4.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def save_chat_history(messages):
+    if not messages:
+        return
+    CHATS_DIR.mkdir(parents=True, exist_ok=True)
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    out = CHATS_DIR / f"chat_{ts}.json"
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump({"timestamp": ts, "messages": messages}, f, indent=2)
+    saved = sorted(CHATS_DIR.glob("chat_*.json"))
+    for old in saved[:-5]:
+        old.unlink(missing_ok=True)
+
+
+def listen_for_speech(hud, idle_deadline, input_device, vad_model):
+    pre_roll = collections.deque(maxlen=18)
+    vad_ring = collections.deque(maxlen=16)
+    recorded = []
+    speaking = False
+    speech_hits = 0
+    speech_prob = 0.0
+    speech_start = 0.0
+    silence_start = None
+    last_hud_push = 0.0
+    block_idx = 0
+
+    hud.send(state="listening", label="Listening for Admin", bars=[0.06] * NUM_BARS, caption="")
+    print(f"[mic] ready (Silero VAD) | device={input_device}", flush=True)
+
+    with sd.InputStream(
+        device=input_device,
+        samplerate=SAMPLE_RATE,
+        channels=1,
+        dtype="float32",
+        blocksize=BLOCK_SIZE,
+    ) as stream:
+        while True:
+            data, _ = stream.read(BLOCK_SIZE)
+            mono = data[:, 0].copy()
+            now = time.monotonic()
+            block_idx += 1
+
+            vad_ring.append(mono)
+            if len(vad_ring) == 16 and block_idx % 2 == 0:
+                window = np.concatenate(vad_ring).astype(np.float32)
+                probs = np.ravel(vad_model(window))
+                speech_prob = float(np.max(probs[-2:])) if probs.size else 0.0
+
+            if now - last_hud_push >= 0.04:
+                if speaking or speech_prob >= 0.25:
+                    bars = compute_fft_bars(mono, SAMPLE_RATE, gain=15.0)
+                else:
+                    bars = [0.06] * NUM_BARS
+                hud.send(state="listening", label="Listening for Admin", bars=bars)
+                last_hud_push = now
+
+            if not speaking:
+                pre_roll.append(mono)
+                if speech_prob >= VAD_START_PROB:
+                    speech_hits += 1
+                    if speech_hits >= VAD_START_HITS:
+                        speaking = True
+                        speech_start = now
+                        silence_start = None
+                        recorded.extend(pre_roll)
+                        print(f"[mic] speech started (vad={speech_prob:.2f})", flush=True)
+                else:
+                    speech_hits = 0
+                    if now >= idle_deadline:
+                        print("[mic] idle timeout", flush=True)
+                        return None
+            else:
+                recorded.append(mono)
+                if speech_prob >= VAD_END_PROB:
+                    silence_start = None
+                else:
+                    if silence_start is None:
+                        silence_start = now
+                    elif now - silence_start >= SPEECH_END_SILENCE:
+                        print(f"[mic] speech ended (vad={speech_prob:.2f})", flush=True)
+                        break
+                if now - speech_start >= MAX_UTTERANCE_SEC:
+                    print("[mic] max utterance reached", flush=True)
+                    break
+
+    if not recorded:
+        return None
+    audio = np.concatenate(recorded)
+    peak = float(np.max(np.abs(audio)))
+    if peak > 1e-4:
+        audio = (audio / peak) * 0.9
+    return audio
+
+
+def clean_reply_for_speech(text):
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    cleaned = re.sub(r"[*_`#]+", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def ask_chitti(client, messages):
+    try:
+        resp = client.chat(model="chitti-2.0", messages=messages, think=False)
+    except TypeError:
+        resp = client.chat(model="chitti-2.0", messages=messages)
+    content = resp["message"]["content"] if isinstance(resp, dict) else resp.message.content
+    return clean_reply_for_speech(content)
+
+
+def speak_with_captions(hud, text):
+    if not text:
+        return
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+        wav_path = tmp.name
+    try:
+        subprocess.run(
+            [str(PIPER_BIN), "-m", str(PIPER_MODEL), "-f", wav_path],
+            input=text.encode("utf-8"),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        with wave.open(wav_path, "rb") as wf:
+            sr = wf.getframerate()
+            ch = wf.getnchannels()
+            raw = wf.readframes(wf.getnframes())
+        audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        if ch > 1:
+            audio = audio.reshape(-1, ch)
+        total = len(audio)
+        if total == 0:
+            return
+
+        words = text.split()
+        chunk_len = 1024
+        with sd.OutputStream(samplerate=sr, channels=ch, dtype="float32") as out:
+            for start in range(0, total, chunk_len):
+                block = audio[start : start + chunk_len]
+                progress = min(1.0, (start + chunk_len) / total)
+                shown_count = max(1, int(len(words) * progress))
+                caption = " ".join(words[:shown_count])
+                bars = compute_fft_bars(block, sr, gain=2.8)
+                hud.send(state="speaking", label="Chitti 2.0", bars=bars, caption=caption)
+                out.write(block)
+        time.sleep(0.35)
+    finally:
+        Path(wav_path).unlink(missing_ok=True)
+
+
+def acquire_lock():
+    if LOCK_FILE.exists():
+        try:
+            pid = int(LOCK_FILE.read_text(encoding="utf-8").strip())
+            os.kill(pid, 0)
+            print("Chitti 2.0 is already running.")
+            sys.exit(0)
+        except (ValueError, ProcessLookupError, PermissionError):
+            LOCK_FILE.unlink(missing_ok=True)
+    LOCK_FILE.write_text(str(os.getpid()), encoding="utf-8")
+
+
+def main():
+    acquire_lock()
+    hud = None
+    ollama_proc = None
+    messages = []
+
+    def handle_signal(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, handle_signal)
+
+    try:
+        input_device = resolve_input_device()
+        hud = HudBridge()
+        hud.send(state="booting", label="Chitti 2.0")
+
+        intro_proc = None
+        if INTRO_WAV.exists():
+            intro_proc = subprocess.Popen(
+                ["pw-play", str(INTRO_WAV)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        ollama_proc = start_ollama()
+        vad_model = get_vad_model()
+        whisper = WhisperModel("small.en", device="cpu", compute_type="int8")
+        client = ollama.Client(host="http://127.0.0.1:11434")
+
+        if intro_proc is not None:
+            intro_proc.wait()
+            time.sleep(0.3)
+
+        idle_deadline = time.monotonic() + IDLE_TIMEOUT
+        while True:
+            audio = listen_for_speech(hud, idle_deadline, input_device, vad_model)
+            if audio is None:
+                break
+
+            hud.send(state="thinking", label="Thinking...", caption="")
+            segments, _ = whisper.transcribe(
+                audio,
+                beam_size=1,
+                condition_on_previous_text=False,
+                vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 500, "threshold": 0.5},
+            )
+            user_text = " ".join(seg.text.strip() for seg in segments).strip()
+
+            if not user_text:
+                print("[whisper] no speech recognized", flush=True)
+                if time.monotonic() >= idle_deadline:
+                    break
+                continue
+
+            print(f"Admin: {user_text}", flush=True)
+            normalized = re.sub(r"[^a-z ]+", "", user_text.lower()).strip()
+            if normalized in ("bye", "goodbye", "exit", "sleep", "close", "shutdown chitti", "go to sleep"):
+                speak_with_captions(hud, "Standing by, Admin.")
+                break
+
+            action, direct_reply = route_command(user_text, hud)
+            if action is not None:
+                print(f"Chitti [OS]: {direct_reply}", flush=True)
+                messages.append({"role": "user", "content": user_text})
+                messages.append({"role": "assistant", "content": direct_reply})
+                speak_with_captions(hud, direct_reply)
+                if action == "exit":
+                    break
+                idle_deadline = time.monotonic() + IDLE_TIMEOUT
+                continue
+
+            messages.append({"role": "user", "content": user_text})
+            reply = ask_chitti(client, messages)
+            messages.append({"role": "assistant", "content": reply})
+            print(f"Chitti: {reply}", flush=True)
+
+            speak_with_captions(hud, reply)
+            idle_deadline = time.monotonic() + IDLE_TIMEOUT
+
+    except KeyboardInterrupt:
+        pass
+    finally:
+        save_chat_history(messages)
+        if hud is not None:
+            hud.close()
+        stop_ollama(ollama_proc)
+        LOCK_FILE.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    main()
