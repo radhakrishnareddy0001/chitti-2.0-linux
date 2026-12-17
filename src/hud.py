@@ -109,6 +109,7 @@ STATE_CONFIG = {
     "thinking": {"width": 320.0, "label": "Thinking...", "accent": "secondary"},
     "speaking": {"width": 420.0, "label": "Chitti 2.0", "accent": "tertiary"},
     "auth": {"width": 350.0, "label": "Admin Auth...", "accent": "secondary"},
+    "acting": {"width": 440.0, "label": "Acting...", "accent": "tertiary"},
     "closing": {"width": 140.0, "label": "", "accent": "primary"},
 }
 

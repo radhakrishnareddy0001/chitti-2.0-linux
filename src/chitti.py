@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 import collections
 import datetime
+import fcntl
 import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 import wave
@@ -19,7 +22,9 @@ import sounddevice as sd
 from faster_whisper import WhisperModel
 from faster_whisper.vad import get_vad_model
 
+from agent import run_agent
 from executor import route_command
+from system_memory import SystemMemory
 
 ROOT = Path(__file__).resolve().parent.parent
 HUD_SCRIPT = ROOT / "src" / "hud.py"
@@ -27,7 +32,8 @@ INTRO_WAV = ROOT / "assets" / "chitti_intro.wav"
 PIPER_BIN = ROOT / ".venv" / "bin" / "piper"
 PIPER_MODEL = ROOT / "assets" / "en_US-ryan-medium.onnx"
 CHATS_DIR = ROOT / "chats"
-LOCK_FILE = Path("/tmp/chitti-2.0.lock")
+
+CHAT_MODEL = os.environ.get("CHITTI_CHAT_MODEL", "qwen3.5:4b")
 
 SAMPLE_RATE = 16000
 BLOCK_SIZE = 512
@@ -39,6 +45,38 @@ NUM_BARS = 16
 VAD_START_PROB = 0.55
 VAD_END_PROB = 0.35
 VAD_START_HITS = 2
+
+AGENT_TRIGGER_PATTERNS = (
+    r"\b(open|launch|close|restart|kill|start|stop|enable|disable|install|uninstall|update)\b",
+    r"\b(click|type|press|scroll|drag|move|navigate|search|play|go\s+to)\b",
+    r"\b(mouse|cursor|keyboard|screenshot|screen|windows?|focus|tab|browser|brave|youtube|video)\b",
+    r"\b(run|execute|command|terminal|bash|fish|shell|sudo|admin|pkexec|systemctl|pacman)\b",
+    r"\b(settings?|config|configuration|modify|change|edit|write|create|delete|remove|read|list|file|folder|directory)\b",
+    r"\b(explore|learn|inspect|understand|scan|remember|forget|memory|optimize|fix|debug)\b",
+    r"\b(wifi|bluetooth|brightness|battery|network|service|agent)\b",
+)
+
+
+def is_agent_request(user_text):
+    lower = re.sub(r"[^a-z0-9 ]+", " ", user_text.lower())
+    return any(re.search(pat, lower) for pat in AGENT_TRIGGER_PATTERNS)
+
+
+def get_runtime_dir():
+    xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if xdg:
+        candidate = Path(xdg) / "chitti-2.0"
+    else:
+        candidate = Path.home() / ".local" / "state" / "chitti"
+
+    if candidate.is_symlink():
+        raise RuntimeError(f"Refusing symlink runtime directory: {candidate}")
+    candidate.mkdir(parents=True, exist_ok=True, mode=0o700)
+    st = os.lstat(candidate)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise RuntimeError(f"Unsafe runtime directory ownership or type: {candidate}")
+    os.chmod(candidate, 0o700)
+    return candidate
 
 
 def resolve_input_device():
@@ -123,25 +161,31 @@ def ollama_ready():
         return False
 
 
-def start_ollama():
+def start_ollama(runtime_dir):
     if ollama_ready():
         return None
     env = os.environ.copy()
     env.update(
         {
+            "OLLAMA_HOST": "127.0.0.1:11434",
             "OLLAMA_FLASH_ATTENTION": "1",
             "OLLAMA_KV_CACHE_TYPE": "q8_0",
             "OLLAMA_NUM_PARALLEL": "1",
             "OLLAMA_KEEP_ALIVE": "0",
         }
     )
-    log_file = open("/tmp/chitti-ollama.log", "w", encoding="utf-8")
-    proc = subprocess.Popen(
-        ["ollama", "serve"],
-        env=env,
-        stdout=log_file,
-        stderr=subprocess.STDOUT,
-    )
+    log_path = runtime_dir / "ollama.log"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    log_fd = os.open(log_path, flags, 0o600)
+    try:
+        proc = subprocess.Popen(
+            ["ollama", "serve"],
+            env=env,
+            stdout=log_fd,
+            stderr=subprocess.STDOUT,
+        )
+    finally:
+        os.close(log_fd)
     for _ in range(40):
         if ollama_ready():
             break
@@ -162,11 +206,15 @@ def stop_ollama(proc):
 def save_chat_history(messages):
     if not messages:
         return
-    CHATS_DIR.mkdir(parents=True, exist_ok=True)
+    CHATS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(CHATS_DIR, 0o700)
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     out = CHATS_DIR / f"chat_{ts}.json"
-    with open(out, "w", encoding="utf-8") as f:
-        json.dump({"timestamp": ts, "messages": messages}, f, indent=2)
+    payload = json.dumps({"timestamp": ts, "messages": messages}, indent=2).encode("utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(out, flags, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(payload)
     saved = sorted(CHATS_DIR.glob("chat_*.json"))
     for old in saved[:-5]:
         old.unlink(missing_ok=True)
@@ -253,25 +301,45 @@ def listen_for_speech(hud, idle_deadline, input_device, vad_model):
 
 
 def clean_reply_for_speech(text):
-    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    cleaned = re.sub(r"<think>.*?</think>", "", str(text or ""), flags=re.DOTALL)
     cleaned = re.sub(r"[*_`#]+", "", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
 
 
 def ask_chitti(client, messages):
+    mem_ctx = SystemMemory().render_context()
+    system_msg = {
+        "role": "system",
+        "content": (
+            "You are Chitti 2.0, Admin personal offline Linux voice assistant on CachyOS Hyprland. "
+            "Address the user as Admin and reply concisely in 1 to 3 spoken sentences. "
+            "You have a full desktop agent with screen vision, shell, pkexec admin auth, file editing with backups, mouse/keyboard control, and persistent system memory. "
+            "For plain chat turns without tools, never pretend you executed an action; tell Admin to rephrase with the action verb so the agent runs it.\n\n"
+            + mem_ctx
+        ),
+    }
     try:
-        resp = client.chat(model="chitti-2.0", messages=messages, think=False)
+        resp = client.chat(
+            model=CHAT_MODEL,
+            messages=[system_msg] + messages,
+            think=False,
+            options={"num_ctx": 4096},
+        )
     except TypeError:
-        resp = client.chat(model="chitti-2.0", messages=messages)
+        resp = client.chat(
+            model=CHAT_MODEL,
+            messages=[system_msg] + messages,
+            options={"num_ctx": 4096},
+        )
     content = resp["message"]["content"] if isinstance(resp, dict) else resp.message.content
     return clean_reply_for_speech(content)
 
 
-def speak_with_captions(hud, text):
+def speak_with_captions(hud, text, runtime_dir):
     if not text:
         return
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+    with tempfile.NamedTemporaryFile(suffix=".wav", dir=runtime_dir, delete=False) as tmp:
         wav_path = tmp.name
     try:
         subprocess.run(
@@ -308,25 +376,32 @@ def speak_with_captions(hud, text):
         Path(wav_path).unlink(missing_ok=True)
 
 
-def acquire_lock():
-    if LOCK_FILE.exists():
-        try:
-            pid = int(LOCK_FILE.read_text(encoding="utf-8").strip())
-            os.kill(pid, 0)
-            print("Chitti 2.0 is already running.")
-            sys.exit(0)
-        except (ValueError, ProcessLookupError, PermissionError):
-            LOCK_FILE.unlink(missing_ok=True)
-    LOCK_FILE.write_text(str(os.getpid()), encoding="utf-8")
+def acquire_lock(runtime_dir):
+    lock_path = runtime_dir / "chitti.lock"
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        print("Chitti 2.0 is already running.")
+        sys.exit(0)
+    os.ftruncate(fd, 0)
+    os.write(fd, f"{os.getpid()}\n".encode("utf-8"))
+    os.fsync(fd)
+    return fd
 
 
 def main():
-    acquire_lock()
+    runtime_dir = get_runtime_dir()
+    lock_fd = acquire_lock(runtime_dir)
     hud = None
     ollama_proc = None
     messages = []
+    stop_event = threading.Event()
 
     def handle_signal(signum, frame):
+        stop_event.set()
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, handle_signal)
@@ -344,7 +419,7 @@ def main():
                 stderr=subprocess.DEVNULL,
             )
 
-        ollama_proc = start_ollama()
+        ollama_proc = start_ollama(runtime_dir)
         vad_model = get_vad_model()
         whisper = WhisperModel("small.en", device="cpu", compute_type="int8")
         client = ollama.Client(host="http://127.0.0.1:11434")
@@ -354,7 +429,7 @@ def main():
             time.sleep(0.3)
 
         idle_deadline = time.monotonic() + IDLE_TIMEOUT
-        while True:
+        while not stop_event.is_set():
             audio = listen_for_speech(hud, idle_deadline, input_device, vad_model)
             if audio is None:
                 break
@@ -363,6 +438,7 @@ def main():
             segments, _ = whisper.transcribe(
                 audio,
                 beam_size=1,
+                initial_prompt="Chitti, Admin, Brave Origin, YouTube, Hyprland, Caelestia, CachyOS, Kitty, workspace, screenshot, settings, pacman, systemctl, remember.",
                 condition_on_previous_text=False,
                 vad_filter=True,
                 vad_parameters={"min_silence_duration_ms": 500, "threshold": 0.5},
@@ -378,7 +454,7 @@ def main():
             print(f"Admin: {user_text}", flush=True)
             normalized = re.sub(r"[^a-z ]+", "", user_text.lower()).strip()
             if normalized in ("bye", "goodbye", "exit", "sleep", "close", "shutdown chitti", "go to sleep"):
-                speak_with_captions(hud, "Standing by, Admin.")
+                speak_with_captions(hud, "Standing by, Admin.", runtime_dir)
                 break
 
             action, direct_reply = route_command(user_text, hud)
@@ -386,18 +462,26 @@ def main():
                 print(f"Chitti [OS]: {direct_reply}", flush=True)
                 messages.append({"role": "user", "content": user_text})
                 messages.append({"role": "assistant", "content": direct_reply})
-                speak_with_captions(hud, direct_reply)
+                speak_with_captions(hud, direct_reply, runtime_dir)
                 if action == "exit":
                     break
                 idle_deadline = time.monotonic() + IDLE_TIMEOUT
                 continue
 
-            messages.append({"role": "user", "content": user_text})
-            reply = ask_chitti(client, messages)
-            messages.append({"role": "assistant", "content": reply})
-            print(f"Chitti: {reply}", flush=True)
+            if is_agent_request(user_text):
+                print(f"Chitti [Agent]: {user_text}", flush=True)
+                reply = run_agent(client, user_text, hud, runtime_dir, stop_event, history=messages)
+                print(f"Chitti [Agent Reply]: {reply}", flush=True)
+                if stop_event.is_set():
+                    break
+            else:
+                reply = ask_chitti(client, messages + [{"role": "user", "content": user_text}])
+                print(f"Chitti: {reply}", flush=True)
 
-            speak_with_captions(hud, reply)
+            messages.append({"role": "user", "content": user_text})
+            messages.append({"role": "assistant", "content": reply})
+
+            speak_with_captions(hud, reply, runtime_dir)
             idle_deadline = time.monotonic() + IDLE_TIMEOUT
 
     except KeyboardInterrupt:
@@ -407,7 +491,12 @@ def main():
         if hud is not None:
             hud.close()
         stop_ollama(ollama_proc)
-        LOCK_FILE.unlink(missing_ok=True)
+        if lock_fd is not None:
+            try:
+                os.ftruncate(lock_fd, 0)
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(lock_fd)
 
 
 if __name__ == "__main__":

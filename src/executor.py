@@ -17,6 +17,7 @@ def run_cmd(args, timeout=10):
     try:
         return subprocess.run(
             args,
+            shell=False,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -33,14 +34,18 @@ def get_pkcheck_process_arg():
         stat_data = Path("/proc/self/stat").read_text(encoding="utf-8")
         after_comm = stat_data.rsplit(")", 1)[1].split()
         start_time = after_comm[19]
+        if not start_time.isdigit():
+            return None
         return f"{pid},{start_time},{uid}"
     except Exception:
-        return str(pid)
+        return None
 
 
 def authorize_polkit(action_id, hud, prompt_text):
-    hud.send(state="auth", label="Admin Auth...", caption=prompt_text)
     proc_arg = get_pkcheck_process_arg()
+    if proc_arg is None:
+        return False
+    hud.send(state="auth", label="Admin Auth...", caption=prompt_text)
     res = run_cmd(
         [
             "pkcheck",
