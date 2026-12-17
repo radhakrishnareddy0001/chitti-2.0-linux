@@ -78,7 +78,7 @@ chitti-2.0-linux/
 ```fish
   .venv/bin/python src/trainer.py
 ```
-  Open the printed tokenized `[http://127.0.0.1:8765/?token=](http://127.0.0.1:8765/?token=)...` URL (the browser strips the token from the address bar after loading). Press `Ctrl + C` in the terminal to stop the server and shut down Ollama if the trainer started it.
+  Open the printed tokenized `http://127.0.0.1:8765/?token=...` URL (the browser strips the token from the address bar after loading). Press `Ctrl + C` in the terminal to stop the server and shut down Ollama if the trainer started it.
 
 ## Environment Variables
 
