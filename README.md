@@ -1,4 +1,4 @@
-# Chitti 2.0 (Linux)
+# Chitti 2.0 (Cachy Linux)
 
 Offline, privacy-focused voice assistant and desktop agent for CachyOS / Hyprland (Wayland), built with a GTK4 HUD, local Whisper STT, Piper TTS, `qwen3.5:4b` vision and tool calling, persistent local memory, and a tokenized loopback web Trainer Console.
 
