@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PROJECT_DIR="$HOME/Projects/chitti-2.0-linux"
+PROJECT_DIR="${CHITTI_HOME:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}"
 if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
     RUNTIME_DIR="$XDG_RUNTIME_DIR/chitti-2.0"
 else

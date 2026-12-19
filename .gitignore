@@ -13,3 +13,4 @@ models/
 *.log
 .env
 chats/
+dist/
