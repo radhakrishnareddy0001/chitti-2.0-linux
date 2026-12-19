@@ -37,7 +37,7 @@ CHAT_MODEL = os.environ.get("CHITTI_CHAT_MODEL", "qwen3.5:4b")
 
 SAMPLE_RATE = 16000
 BLOCK_SIZE = 512
-IDLE_TIMEOUT = 10.0
+IDLE_TIMEOUT = 45.0
 SPEECH_END_SILENCE = 1.0
 MAX_UTTERANCE_SEC = 20.0
 NUM_BARS = 16
@@ -49,7 +49,7 @@ VAD_START_HITS = 2
 AGENT_TRIGGER_PATTERNS = (
     r"\b(open|launch|close|restart|kill|start|stop|enable|disable|install|uninstall|update)\b",
     r"\b(click|type|press|scroll|drag|move|navigate|search|play|go\s+to)\b",
-    r"\b(mouse|cursor|keyboard|screenshot|screen|windows?|focus|tab|browser|brave|youtube|video)\b",
+    r"\b(mouse|cursor|keyboard|screenshot|screen|windows?|focus|tab|browser|brave|youtube|whatsapp|gemini|video)\b",
     r"\b(run|execute|command|terminal|bash|fish|shell|sudo|admin|pkexec|systemctl|pacman)\b",
     r"\b(settings?|config|configuration|modify|change|edit|write|create|delete|remove|read|list|file|folder|directory)\b",
     r"\b(explore|learn|inspect|understand|scan|remember|forget|memory|optimize|fix|debug)\b",
@@ -428,9 +428,10 @@ def main():
             intro_proc.wait()
             time.sleep(0.3)
 
+        stay_awake = False
         idle_deadline = time.monotonic() + IDLE_TIMEOUT
         while not stop_event.is_set():
-            audio = listen_for_speech(hud, idle_deadline, input_device, vad_model)
+            audio = listen_for_speech(hud, (time.monotonic() + 86400.0) if stay_awake else idle_deadline, input_device, vad_model)
             if audio is None:
                 break
 
@@ -438,7 +439,7 @@ def main():
             segments, _ = whisper.transcribe(
                 audio,
                 beam_size=1,
-                initial_prompt="Chitti, Admin, Brave Origin, YouTube, Hyprland, Caelestia, CachyOS, Kitty, workspace, screenshot, settings, pacman, systemctl, remember.",
+                initial_prompt="Chitti, Admin, Brave Origin, YouTube, WhatsApp, Gemini, stay awake, Hyprland, Caelestia, CachyOS, Kitty, workspace, screenshot, settings, pacman, systemctl, remember.",
                 condition_on_previous_text=False,
                 vad_filter=True,
                 vad_parameters={"min_silence_duration_ms": 500, "threshold": 0.5},
@@ -447,12 +448,109 @@ def main():
 
             if not user_text:
                 print("[whisper] no speech recognized", flush=True)
-                if time.monotonic() >= idle_deadline:
+                if (not stay_awake) and (time.monotonic() >= idle_deadline):
                     break
                 continue
 
             print(f"Admin: {user_text}", flush=True)
             normalized = re.sub(r"[^a-z ]+", "", user_text.lower()).strip()
+            _cmd_clean = normalized.strip()
+            for _pfx in ("hey chitti ", "chitti ", "please "):
+                if _cmd_clean.startswith(_pfx):
+                    _cmd_clean = _cmd_clean[len(_pfx):].strip()
+            if _cmd_clean in (
+                "stay awake",
+                "don't go to sleep",
+                "dont go to sleep",
+                "do not go to sleep",
+                "never sleep",
+                "keep listening",
+                "stay listening",
+                "disable sleep",
+                "disable timeout",
+                "no timeout",
+                "presentation mode",
+                "demo mode",
+            ):
+                stay_awake = True
+                idle_deadline = time.monotonic() + IDLE_TIMEOUT
+                print("[Chitti] stay_awake=True (idle timeout paused)", flush=True)
+                speak_with_captions(hud, "Staying awake, Admin.", runtime_dir)
+                continue
+            if _cmd_clean in ("resume timeout", "enable timeout", "auto sleep", "normal sleep"):
+                stay_awake = False
+                idle_deadline = time.monotonic() + IDLE_TIMEOUT
+                print("[Chitti] stay_awake=False (idle timeout active)", flush=True)
+                speak_with_captions(hud, "Auto sleep resumed, Admin.", runtime_dir)
+                continue
+            _quick_sites = {
+                "open youtube": ("YouTube", "https://www.youtube.com", "youtube"),
+                "open up youtube": ("YouTube", "https://www.youtube.com", "youtube"),
+                "launch youtube": ("YouTube", "https://www.youtube.com", "youtube"),
+                "go to youtube": ("YouTube", "https://www.youtube.com", "youtube"),
+                "open yt": ("YouTube", "https://www.youtube.com", "youtube"),
+                "open youtube in brave": ("YouTube", "https://www.youtube.com", "youtube"),
+                "open youtube in brave origin": ("YouTube", "https://www.youtube.com", "youtube"),
+                "open whatsapp": ("WhatsApp", "https://web.whatsapp.com", "whatsapp"),
+                "open up whatsapp": ("WhatsApp", "https://web.whatsapp.com", "whatsapp"),
+                "launch whatsapp": ("WhatsApp", "https://web.whatsapp.com", "whatsapp"),
+                "go to whatsapp": ("WhatsApp", "https://web.whatsapp.com", "whatsapp"),
+                "open whatsapp web": ("WhatsApp", "https://web.whatsapp.com", "whatsapp"),
+                "open whatsapp in brave": ("WhatsApp", "https://web.whatsapp.com", "whatsapp"),
+                "open whatsapp in brave origin": ("WhatsApp", "https://web.whatsapp.com", "whatsapp"),
+                "open whats app": ("WhatsApp", "https://web.whatsapp.com", "whatsapp"),
+                "open up whats app": ("WhatsApp", "https://web.whatsapp.com", "whatsapp"),
+                "launch whats app": ("WhatsApp", "https://web.whatsapp.com", "whatsapp"),
+                "go to whats app": ("WhatsApp", "https://web.whatsapp.com", "whatsapp"),
+                "open whats app web": ("WhatsApp", "https://web.whatsapp.com", "whatsapp"),
+                "open what's app": ("WhatsApp", "https://web.whatsapp.com", "whatsapp"),
+                "open gemini": ("Gemini", "https://gemini.google.com", "gemini"),
+                "open up gemini": ("Gemini", "https://gemini.google.com", "gemini"),
+                "launch gemini": ("Gemini", "https://gemini.google.com", "gemini"),
+                "go to gemini": ("Gemini", "https://gemini.google.com", "gemini"),
+                "open google gemini": ("Gemini", "https://gemini.google.com", "gemini"),
+                "launch google gemini": ("Gemini", "https://gemini.google.com", "gemini"),
+                "open gemini in brave": ("Gemini", "https://gemini.google.com", "gemini"),
+                "open gemini in brave origin": ("Gemini", "https://gemini.google.com", "gemini"),
+            }
+            if _cmd_clean in _quick_sites:
+                import json as _json, shutil as _shutil, subprocess as _subprocess
+                _label, _url, _kw = _quick_sites[_cmd_clean]
+                _b = _shutil.which("brave-origin") or _shutil.which("brave")
+                if _b:
+                    _subprocess.Popen([_b, _url], stdout=_subprocess.DEVNULL, stderr=_subprocess.DEVNULL, start_new_session=True)
+                    _dl = time.monotonic() + 4.0
+                    _addr = ""
+                    while time.monotonic() < _dl:
+                        _p = _subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=3)
+                        if _p.returncode == 0:
+                            _cs = [c for c in _json.loads(_p.stdout) if "brave" in str(c.get("class") or "").lower() or "brave" in str(c.get("initialClass") or "").lower()]
+                            if _cs:
+                                _hits = [c for c in _cs if _kw in str(c.get("title") or "").lower()]
+                                _addr = (_hits[0] if _hits else _cs[0]).get("address", "")
+                                if _hits:
+                                    break
+                        time.sleep(0.25)
+                    _reply_msg = f"Could not verify {_label} opened in Brave Origin, Admin."
+                    if _addr:
+                        if re.fullmatch(r"0x[0-9a-fA-F]+", _addr):
+                            _lua_focus = "hl.dsp.focus({ window = " + _json.dumps("address:" + _addr) + " })"
+                            _fres = _subprocess.run(["hyprctl", "dispatch", _lua_focus], capture_output=True, text=True, timeout=3)
+                            _fout = (_fres.stdout or _fres.stderr or "").strip()
+                            if _fres.returncode == 0 and "error" not in _fout.lower() and "not found" not in _fout.lower():
+                                _reply_msg = f"Opened {_label} in Brave Origin, Admin."
+                            else:
+                                _reply_msg = f"Opened {_label} in Brave Origin, but focus returned: {_fout or _fres.returncode}."
+                        else:
+                            _reply_msg = f"Opened {_label} in Brave Origin, Admin."
+                    print(f"[Chitti] Fast-opened {_label} in {_b} (addr={_addr or None})", flush=True)
+                    messages.append({"role": "user", "content": user_text})
+                    messages.append({"role": "assistant", "content": _reply_msg})
+                    speak_with_captions(hud, _reply_msg, runtime_dir)
+                else:
+                    print("[Chitti] ERROR: brave-origin/brave not found in PATH", flush=True)
+                idle_deadline = time.monotonic() + IDLE_TIMEOUT
+                continue
             if normalized in ("bye", "goodbye", "exit", "sleep", "close", "shutdown chitti", "go to sleep"):
                 speak_with_captions(hud, "Standing by, Admin.", runtime_dir)
                 break

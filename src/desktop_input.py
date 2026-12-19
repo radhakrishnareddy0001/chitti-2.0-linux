@@ -68,6 +68,7 @@ MODIFIER_MAP = {
 }
 
 KEY_NAME_MAP = {
+    "super": "Super_L",
     "return": "Return",
     "enter": "Return",
     "escape": "Escape",
@@ -450,11 +451,10 @@ class DesktopController:
         q = str(query or "").strip().lower()
         if not q:
             return "ERROR", "Empty window query."
-        target = None
-        for win in self.list_windows_info():
-            if q in win["class"].lower() or q in win["title"].lower():
-                target = win
-                break
+        windows = self.list_windows_info()
+        target = next((w for w in windows if q in w["class"].lower()), None)
+        if target is None:
+            target = next((w for w in windows if q in w["title"].lower()), None)
         if target is None:
             return "ERROR", f"No open window matched {query}."
         addr = target["address"]
@@ -487,6 +487,148 @@ class DesktopController:
 
     def launch_app(self, app_name):
         key = str(app_name or "").strip().lower()
+        raw = str(app_name or "").strip()
+        norm_key = re.sub(r"[^a-z0-9 ]+", "", key)
+        url_match = re.search(r"(https?://\S+)", raw)
+        target_url = url_match.group(1).rstrip(").,;" + chr(34) + chr(39)) if url_match else None
+        if target_url is None:
+            if "youtube" in key and "music" not in key:
+                target_url = "https://www.youtube.com"
+            elif any(tok in norm_key for tok in ("whatsapp", "whats app")):
+                target_url = "https://web.whatsapp.com"
+            elif "gemini" in key:
+                target_url = "https://gemini.google.com"
+
+        is_brave = key in ("brave", "brave-origin", "brave origin", "browser") or ("brave" in key and "origin" in key)
+
+        if target_url is not None or is_brave:
+            import json as _json
+            import time as _time
+
+            def _find_brave_windows():
+                res = run_cmd(["hyprctl", "clients", "-j"], timeout=3)
+                if res.returncode != 0:
+                    return []
+                try:
+                    data = _json.loads(res.stdout)
+                except Exception:
+                    return []
+                if not isinstance(data, list):
+                    return []
+                return [
+                    c for c in data
+                    if "brave" in str(c.get("class") or "").lower()
+                    or "brave" in str(c.get("initialClass") or "").lower()
+                ]
+
+            def _focus_addr(addr):
+                if not re.fullmatch(r"0x[0-9a-fA-F]+", str(addr or "")):
+                    return False, f"invalid window address: {addr!r}"
+                if self.lua_config:
+                    disp_cmd = ["hyprctl", "dispatch", "hl.dsp.focus({ window = " + _json.dumps(f"address:{addr}") + " })"]
+                else:
+                    disp_cmd = ["hyprctl", "dispatch", "focuswindow", f"address:{addr}"]
+                res = run_cmd(disp_cmd, timeout=5)
+                out = (res.stdout or res.stderr or "").strip()
+                low_out = out.lower()
+                ok = res.returncode == 0 and "not found" not in low_out and "error" not in low_out
+                return ok, out
+
+            brave_bin = shutil.which("brave-origin") or shutil.which("brave")
+
+            if target_url is not None:
+                if not brave_bin:
+                    return "ERROR", "Neither brave-origin nor brave binary was found in PATH."
+                status, msg = self._guard_live(check_sensitive=False)
+                if status != "OK":
+                    return status, f"Would open {target_url} in {brave_bin}. {msg}"
+                try:
+                    subprocess.Popen(
+                        [brave_bin, target_url],
+                        shell=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except Exception as exc:
+                    return "ERROR", f"Failed to launch {brave_bin} for {target_url}: {exc}"
+
+                _url_low = target_url.lower()
+                _site_label, _site_kw = None, None
+                for _lbl, _kw in (("YouTube", "youtube"), ("WhatsApp", "whatsapp"), ("Gemini", "gemini")):
+                    if _kw in _url_low:
+                        _site_label, _site_kw = _lbl, _kw
+                        break
+
+                deadline = _time.monotonic() + 4.0
+                hit = None
+                matched_site = False
+                while _time.monotonic() < deadline:
+                    wins = _find_brave_windows()
+                    if wins:
+                        hit = wins[0]
+                        for w in wins:
+                            if _site_kw and _site_kw in str(w.get("title") or "").lower():
+                                hit = w
+                                matched_site = True
+                                break
+                        if matched_site:
+                            break
+                    _time.sleep(0.25)
+
+                if hit is not None:
+                    focused, focus_out = _focus_addr(hit.get("address", ""))
+                    title = hit.get("title", "")
+                    ws = (hit.get("workspace") or {}).get("name", "?")
+                    focus_note = "" if focused else (" (Warning: focus failed: " + (focus_out if focus_out else "no output") + ")")
+                    if _site_kw and not matched_site:
+                        return "EXECUTED", f"Opened {target_url} in {brave_bin} (workspace {ws}, title: {title!r}). Tab title has not updated to {_site_label} yet.{focus_note}"
+                    return "EXECUTED", f"Opened {target_url} in {brave_bin} (workspace {ws}, title: {title!r}).{focus_note}"
+                return "ERROR", f"Ran {brave_bin} {target_url}, but no Brave window appeared within 4 seconds."
+
+            existing = _find_brave_windows()
+            if existing:
+                status, msg = self._guard_live(check_sensitive=False)
+                if status != "OK":
+                    return status, f"Would focus existing Brave window. {msg}"
+                win = existing[0]
+                addr = win.get("address", "")
+                focused, focus_out = _focus_addr(addr)
+                title = win.get("title", "")
+                ws = (win.get("workspace") or {}).get("name", "?")
+                if focused:
+                    return "EXECUTED", f"Focused existing Brave window (no duplicate launched; workspace {ws}, title: {title!r})."
+                return "ERROR", "Found existing Brave window (" + str(addr) + "), but focus failed: " + (focus_out if focus_out else "no output")
+
+            if not brave_bin:
+                return "ERROR", "Neither brave-origin nor brave binary was found in PATH."
+            status, msg = self._guard_live(check_sensitive=False)
+            if status != "OK":
+                return status, f"Would launch {brave_bin}. {msg}"
+            try:
+                subprocess.Popen(
+                    [brave_bin],
+                    shell=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            except Exception as exc:
+                return "ERROR", f"Failed to start {brave_bin}: {exc}"
+
+            deadline = _time.monotonic() + 4.0
+            while _time.monotonic() < deadline:
+                wins = _find_brave_windows()
+                if wins:
+                    win = wins[0]
+                    focused, focus_out = _focus_addr(win.get("address", ""))
+                    title = win.get("title", "")
+                    ws = (win.get("workspace") or {}).get("name", "?")
+                    focus_note = "" if focused else (" (Warning: focus failed: " + (focus_out if focus_out else "no output") + ")")
+                    return "EXECUTED", f"Launched {brave_bin} (workspace {ws}, title: {title!r}).{focus_note}"
+                _time.sleep(0.25)
+            return "ERROR", f"Started {brave_bin}, but no Brave window appeared within 4 seconds."
+
         candidates = ALLOWED_APPS.get(key)
         cmd = self._resolve_app_cmd(candidates) if candidates else None
         if cmd is None and shutil.which(key):
