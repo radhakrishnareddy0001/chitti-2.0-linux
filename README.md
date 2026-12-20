@@ -45,6 +45,14 @@ chitti-2.0-linux/
 - **VRAM budgeting for 6 GB GPUs:** Uses `qwen3.5:4b` with `num_ctx=4096`, `think=False`, `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, and prunes older screenshots so only the newest capture remains in context.
 - **Local Trainer Console (`src/trainer.py`):** Browser UI on `127.0.0.1` for typing prompts without STT noise, inspecting live/past audit traces inline, toggling `READ-ONLY` (default in the UI) vs `LIVE` per message, editing memory entries, viewing the active prompt context meter (`X/2200` chars), and using slash commands (`/teach lesson|workflow|pref`, `/forget`, `/learn`, `/clear`).
 
+### Liquid-Drop HUD & Perimeter Glow
+
+- **Split Wayland layers (`src/hud.py`):** Renders two independent `gtk4-layer-shell` surfaces — `chitti-hud` (blurred liquid-glass pill and caption card) and `chitti-glow` (unblurred, click-through fullscreen perimeter border) — with `no_anim = true` in Hyprland so frame-clock physics drive every motion.
+- **Frame-clock liquid physics:** Synced to `Gdk.FrameClock` for smooth drop-in and collapse animations, including edge pinch, teardrop fall, vertical cushion bounce, squash-and-stretch deformation, jelly curvature wobble, splash beads, and edge ripples.
+- **Liquid-glass Cairo styling:** Layered with a Fresnel rim highlight, top specular sheen, drifting internal caustics, and subtle chromatic edge fringes.
+- **Rotating perimeter border glow:** Draws a continuous 360-degree rotating color ribbon around the screen frame with a transient spawn bloom on wake and a join pulse as the drop settles.
+- **Edge & color customization:** Configure the spawn edge via `CHITTI_HUD_EDGE`, customize border color palettes via `CHITTI_GLOW_PALETTE` (or live `palette` stdin commands), and hide or restore overlays on demand via `hide_overlay` / `show_overlay`.
+
 ## Requirements
 
 - **OS / Compositor:** CachyOS (or Arch-based Linux) running Hyprland on Wayland.
