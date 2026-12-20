@@ -241,12 +241,14 @@ if [ "$MODE" = "demo-hud" ]; then
 fi
 
 if [ "$MODE" = "run" ]; then
-    if [ -f "${INSTALL_DIR}/scripts/chitti.sh" ]; then
+    if [ -x "${INSTALL_DIR}/.venv/bin/python" ] && [ -f "${INSTALL_DIR}/src/chitti.py" ]; then
         export CHITTI_HOME="$INSTALL_DIR"
-        exec bash "${INSTALL_DIR}/scripts/chitti.sh"
+        cd "$INSTALL_DIR"
+        exec "${INSTALL_DIR}/.venv/bin/python" "${INSTALL_DIR}/src/chitti.py"
     elif [ -f "${INSTALL_DIR}/src/chitti.py" ]; then
-        export CHITTI_HOME="$INSTALL_DIR"
-        exec /usr/bin/python "${INSTALL_DIR}/src/chitti.py"
+        echo "ERROR: Python virtualenv not found at ${INSTALL_DIR}/.venv/bin/python." >&2
+        echo "       Create it first (for example: cd ${INSTALL_DIR} && python -m venv .venv && .venv/bin/pip install numpy ollama sounddevice faster-whisper pillow piper-tts)." >&2
+        exit 1
     fi
     archive_line="$(awk '/^__ARCHIVE_BELOW__$/ {print NR + 1; exit 0; }' "$0")"
     EXTRACT_TMP="$(mktemp -d)"
@@ -281,10 +283,13 @@ cat > "${BIN_DIR}/chitti-2.0" <<EOF
 set -euo pipefail
 APP_DIR=${escaped_dir}
 export CHITTI_HOME="\${APP_DIR}"
-if [ -f "\${APP_DIR}/scripts/chitti.sh" ]; then
-    exec bash "\${APP_DIR}/scripts/chitti.sh" "\$@"
+cd "\${APP_DIR}"
+if [ -x "\${APP_DIR}/.venv/bin/python" ]; then
+    exec "\${APP_DIR}/.venv/bin/python" "\${APP_DIR}/src/chitti.py" "\$@"
 fi
-exec /usr/bin/python "\${APP_DIR}/src/chitti.py" "\$@"
+echo "ERROR: Python virtualenv not found at \${APP_DIR}/.venv/bin/python." >&2
+echo "       Set up .venv inside \${APP_DIR} first." >&2
+exit 1
 EOF
 chmod +x "${BIN_DIR}/chitti-2.0"
 
