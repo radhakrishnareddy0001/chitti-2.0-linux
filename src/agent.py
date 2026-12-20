@@ -8,7 +8,7 @@ from executor import get_system_stats as probe_system_stats
 from system_memory import SystemMemory
 
 AGENT_MODEL = os.environ.get("CHITTI_AGENT_MODEL", "qwen3.5:4b")
-AGENT_NUM_CTX = 4096
+AGENT_NUM_CTX = 8192
 MAX_STEPS = 12
 
 

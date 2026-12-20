@@ -324,13 +324,13 @@ def ask_chitti(client, messages):
             model=CHAT_MODEL,
             messages=[system_msg] + messages,
             think=False,
-            options={"num_ctx": 4096},
+            options={"num_ctx": 8192},
         )
     except TypeError:
         resp = client.chat(
             model=CHAT_MODEL,
             messages=[system_msg] + messages,
-            options={"num_ctx": 4096},
+            options={"num_ctx": 8192},
         )
     content = resp["message"]["content"] if isinstance(resp, dict) else resp.message.content
     return clean_reply_for_speech(content)
