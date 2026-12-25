@@ -16,12 +16,12 @@ from urllib.parse import urlparse
 import ollama
 
 from agent import run_agent
-from chitti import get_runtime_dir, ollama_ready, start_ollama, stop_ollama
+from navya import get_runtime_dir, ollama_ready, start_ollama, stop_ollama
 from desktop_input import AUDIT_LOG_PATH, AuditLogger, DesktopController
 from system_memory import SystemMemory
 
 HOST = "127.0.0.1"
-PORT = int(os.environ.get("CHITTI_TRAINER_PORT", "8765"))
+PORT = int(os.environ.get("NAVYA_TRAINER_PORT", "8765"))
 TOKEN = secrets.token_urlsafe(24)
 SQ = chr(39)
 CSP_HEADER = (
@@ -77,8 +77,8 @@ class WebHudSink:
 
 
 def run_agent_worker(user_text, readonly, hist_copy, start_offset, stop_ev):
-    prev_ro = os.environ.get("CHITTI_AGENT_READONLY")
-    os.environ["CHITTI_AGENT_READONLY"] = "1" if readonly else "0"
+    prev_ro = os.environ.get("NAVYA_AGENT_READONLY")
+    os.environ["NAVYA_AGENT_READONLY"] = "1" if readonly else "0"
     reply = ""
     try:
         client = ollama.Client(host="http://127.0.0.1:11434")
@@ -87,9 +87,9 @@ def run_agent_worker(user_text, readonly, hist_copy, start_offset, stop_ev):
         reply = f"Trainer error: {exc}"
     finally:
         if prev_ro is None:
-            os.environ.pop("CHITTI_AGENT_READONLY", None)
+            os.environ.pop("NAVYA_AGENT_READONLY", None)
         else:
-            os.environ["CHITTI_AGENT_READONLY"] = prev_ro
+            os.environ["NAVYA_AGENT_READONLY"] = prev_ro
         log_chunk = read_audit_from(start_offset)
         mode_tag = "READ-ONLY" if readonly else "LIVE"
         with STATE_LOCK:
@@ -137,7 +137,7 @@ def handle_slash_command(text):
 
     if cmd == "/teach":
         if len(parts) < 3:
-            return True, "Usage: /teach <lesson|workflow|pref> <what Chitti should remember>"
+            return True, "Usage: /teach <lesson|workflow|pref> <what Navya should remember>"
         cat = parts[1].strip().lower()
         note = parts[2].strip()
         ok, msg = SystemMemory().remember(cat, note)
@@ -151,7 +151,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chitti 2.0 - Trainer Console</title>
+<title>Navya - Trainer Console</title>
 <style>
   :root {
     --bg: #0c0d10;
@@ -235,7 +235,7 @@ HTML_PAGE = """<!DOCTYPE html>
   <header>
     <div class="brand">
       <span id="status-dot" class="dot"></span>
-      <span>Chitti 2.0 Trainer</span>
+      <span>Navya Trainer</span>
       <span id="status-text" class="status-pill">Idle</span>
     </div>
     <div class="hdr-actions">
@@ -251,7 +251,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <div id="messages" class="messages"></div>
       <div class="composer">
         <div class="compose-row">
-          <textarea id="prompt-input" placeholder="Tell Chitti what to do, or test a prompt... (Enter to send, Shift+Enter for newline)"></textarea>
+          <textarea id="prompt-input" placeholder="Tell Navya what to do, or test a prompt... (Enter to send, Shift+Enter for newline)"></textarea>
           <button id="send-btn" class="btn-accent" type="button">Send</button>
         </div>
         <div class="hint">Slash commands: /teach lesson &lt;text&gt; | /teach workflow &lt;text&gt; | /teach pref &lt;text&gt; | /forget &lt;word&gt; | /learn | /clear</div>
@@ -293,10 +293,10 @@ HTML_PAGE = """<!DOCTYPE html>
   var token = "";
   if (urlToken) {
     token = urlToken;
-    sessionStorage.setItem("chitti_token", urlToken);
+    sessionStorage.setItem("navya_token", urlToken);
     window.history.replaceState({}, "", "/");
   } else {
-    token = sessionStorage.getItem("chitti_token") || "";
+    token = sessionStorage.getItem("navya_token") || "";
   }
 
   var readonly = true;
@@ -320,7 +320,7 @@ HTML_PAGE = """<!DOCTYPE html>
   }
 
   function api(path, method, body) {
-    var headers = { "X-Chitti-Token": token };
+    var headers = { "X-Navya-Token": token };
     var opts = { method: method || "GET", headers: headers };
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -383,7 +383,7 @@ HTML_PAGE = """<!DOCTYPE html>
     if (!chat.length && !runInfo.running) {
       var empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.textContent = "Start in READ-ONLY mode to test prompts without touching your desktop. Inspect the tool trace under every reply, then use Save to Memory (or /teach lesson, /teach workflow, /teach pref) to permanently teach Chitti. Everything saved here also applies when you press Super + Alt + C for voice.";
+      empty.textContent = "Start in READ-ONLY mode to test prompts without touching your desktop. Inspect the tool trace under every reply, then use Save to Memory (or /teach lesson, /teach workflow, /teach pref) to permanently teach Navya. Everything saved here also applies when you press Super + Alt + C for voice.";
       box.appendChild(empty);
       return;
     }
@@ -395,7 +395,7 @@ HTML_PAGE = """<!DOCTYPE html>
       var meta = document.createElement("div");
       meta.className = "msg-meta";
       var who = document.createElement("strong");
-      who.textContent = m.role === "user" ? "Admin" : (m.role === "assistant" ? "Chitti 2.0" : "Trainer");
+      who.textContent = m.role === "user" ? "Admin" : (m.role === "assistant" ? "Navya" : "Trainer");
       meta.appendChild(who);
       if (m.mode) {
         var b = document.createElement("span");
@@ -452,7 +452,7 @@ HTML_PAGE = """<!DOCTYPE html>
       var lmeta = document.createElement("div");
       lmeta.className = "msg-meta";
       var lw = document.createElement("strong");
-      lw.textContent = "Chitti 2.0 (" + runInfo.label + ")";
+      lw.textContent = "Navya (" + runInfo.label + ")";
       lmeta.appendChild(lw);
       var lb = document.createElement("span");
       lb.className = "badge " + (runInfo.mode === "live" ? "live" : "ro");
@@ -619,7 +619,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
   el("mode-toggle").addEventListener("click", function () {
     if (readonly) {
-      var ok = window.confirm("Enable LIVE Full Access mode? Chitti will execute commands, clicks, typing, and file edits (backed up first). Press Stop Run anytime to abort.");
+      var ok = window.confirm("Enable LIVE Full Access mode? Navya will execute commands, clicks, typing, and file edits (backed up first). Press Stop Run anytime to abort.");
       if (!ok) { return; }
       readonly = false;
     } else {
@@ -682,7 +682,7 @@ class TrainerHandler(BaseHTTPRequestHandler):
         return origin in ALLOWED_ORIGINS
 
     def _auth_ok(self):
-        provided = (self.headers.get("X-Chitti-Token") or "").strip()
+        provided = (self.headers.get("X-Navya-Token") or "").strip()
         return bool(provided) and hmac.compare_digest(provided, TOKEN)
 
     def _send_bytes(self, code, ctype, raw):
@@ -899,7 +899,7 @@ def main():
 
     signal.signal(signal.SIGTERM, _sigterm)
 
-    print(f"Chitti 2.0 Trainer Console running at:\n  {url}\n")
+    print(f"Navya Trainer Console running at:\n  {url}\n")
     print("Keep this terminal open while training. Press Ctrl+C to shut down (Ollama stops too).")
     try:
         subprocess.Popen(
@@ -915,7 +915,7 @@ def main():
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nShutting down Chitti Trainer...")
+        print("\nShutting down Navya Trainer...")
     finally:
         STOP_EVENT.set()
         server.server_close()

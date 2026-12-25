@@ -25,15 +25,16 @@ from faster_whisper.vad import get_vad_model
 from agent import run_agent
 from executor import route_command
 from system_memory import SystemMemory
+from tts import pick_wake_wav, preload_tts_async, synthesize_to_wav
 
 ROOT = Path(__file__).resolve().parent.parent
 HUD_SCRIPT = ROOT / "src" / "hud.py"
-INTRO_WAV = ROOT / "assets" / "chitti_intro.wav"
+INTRO_WAV = pick_wake_wav()
 PIPER_BIN = ROOT / ".venv" / "bin" / "piper"
 PIPER_MODEL = ROOT / "assets" / "en_US-ryan-medium.onnx"
 CHATS_DIR = ROOT / "chats"
 
-CHAT_MODEL = os.environ.get("CHITTI_CHAT_MODEL", "qwen3.5:4b")
+CHAT_MODEL = os.environ.get("NAVYA_CHAT_MODEL", "qwen3.5:4b")
 
 SAMPLE_RATE = 16000
 BLOCK_SIZE = 512
@@ -74,9 +75,9 @@ def is_agent_request(user_text):
 def get_runtime_dir():
     xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip()
     if xdg:
-        candidate = Path(xdg) / "chitti-2.0"
+        candidate = Path(xdg) / "navya"
     else:
-        candidate = Path.home() / ".local" / "state" / "chitti"
+        candidate = Path.home() / ".local" / "state" / "navya"
 
     if candidate.is_symlink():
         raise RuntimeError(f"Refusing symlink runtime directory: {candidate}")
@@ -89,7 +90,7 @@ def get_runtime_dir():
 
 
 def resolve_input_device():
-    override = os.environ.get("CHITTI_MIC_DEVICE")
+    override = os.environ.get("NAVYA_MIC_DEVICE")
     if override is not None and override.strip() != "":
         return int(override) if override.isdigit() else override
     devices = sd.query_devices()
@@ -316,12 +317,12 @@ def clean_reply_for_speech(text):
     return cleaned
 
 
-def ask_chitti(client, messages):
+def ask_navya(client, messages):
     mem_ctx = SystemMemory().render_context()
     system_msg = {
         "role": "system",
         "content": (
-            "You are Chitti 2.0, Admin personal offline Linux voice assistant on CachyOS Hyprland. "
+            "You are Navya, Admin personal offline Linux voice assistant on CachyOS Hyprland. "
             "Address the user as Admin and reply concisely in 1 to 3 spoken sentences. "
             "You are currently in CHAT-ONLY mode with ZERO tools and NO access to files, terminal, or screen. "
             "NEVER claim you scanned, checked, found, opened, moved, or deleted anything. "
@@ -352,13 +353,7 @@ def speak_with_captions(hud, text, runtime_dir):
     with tempfile.NamedTemporaryFile(suffix=".wav", dir=runtime_dir, delete=False) as tmp:
         wav_path = tmp.name
     try:
-        subprocess.run(
-            [str(PIPER_BIN), "-m", str(PIPER_MODEL), "-f", wav_path],
-            input=text.encode("utf-8"),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
-        )
+        synthesize_to_wav(text, wav_path)
         with wave.open(wav_path, "rb") as wf:
             sr = wf.getframerate()
             ch = wf.getnchannels()
@@ -379,7 +374,7 @@ def speak_with_captions(hud, text, runtime_dir):
                 shown_count = max(1, int(len(words) * progress))
                 caption = " ".join(words[:shown_count])
                 bars = compute_fft_bars(block, sr, gain=2.8)
-                hud.send(state="speaking", label="Chitti 2.0", bars=bars, caption=caption)
+                hud.send(state="speaking", label="Navya", bars=bars, caption=caption)
                 out.write(block)
         time.sleep(0.35)
     finally:
@@ -387,14 +382,14 @@ def speak_with_captions(hud, text, runtime_dir):
 
 
 def acquire_lock(runtime_dir):
-    lock_path = runtime_dir / "chitti.lock"
+    lock_path = runtime_dir / "navya.lock"
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(lock_path, flags, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)
-        print("Chitti 2.0 is already running.")
+        print("Navya is already running.")
         sys.exit(0)
     os.ftruncate(fd, 0)
     os.write(fd, f"{os.getpid()}\n".encode("utf-8"))
@@ -419,7 +414,7 @@ def main():
     try:
         input_device = resolve_input_device()
         hud = HudBridge()
-        hud.send(state="booting", label="Chitti 2.0")
+        hud.send(state="booting", label="Navya")
 
         intro_proc = None
         if INTRO_WAV.exists():
@@ -430,6 +425,7 @@ def main():
             )
 
         ollama_proc = start_ollama(runtime_dir)
+        preload_tts_async()
         vad_model = get_vad_model()
         whisper = WhisperModel("small.en", device="cpu", compute_type="int8")
         client = ollama.Client(host="http://127.0.0.1:11434")
@@ -449,7 +445,7 @@ def main():
             segments, _ = whisper.transcribe(
                 audio,
                 beam_size=1,
-                initial_prompt="Chitti, Admin, Brave Origin, YouTube, WhatsApp, Gemini, stay awake, Hyprland, Caelestia, CachyOS, Kitty, workspace, screenshot, settings, pacman, systemctl, remember.",
+                initial_prompt="Navya, Admin, Brave Origin, YouTube, WhatsApp, Gemini, stay awake, Hyprland, Caelestia, CachyOS, Kitty, workspace, screenshot, settings, pacman, systemctl, remember.",
                 condition_on_previous_text=False,
                 vad_filter=True,
                 vad_parameters={"min_silence_duration_ms": 500, "threshold": 0.5},
@@ -465,7 +461,7 @@ def main():
             print(f"Admin: {user_text}", flush=True)
             normalized = re.sub(r"[^a-z ]+", "", user_text.lower()).strip()
             _cmd_clean = normalized.strip()
-            for _pfx in ("hey chitti ", "chitti ", "please "):
+            for _pfx in ("hey navya ", "navya ", "please "):
                 if _cmd_clean.startswith(_pfx):
                     _cmd_clean = _cmd_clean[len(_pfx):].strip()
             if _cmd_clean in (
@@ -484,13 +480,13 @@ def main():
             ):
                 stay_awake = True
                 idle_deadline = time.monotonic() + IDLE_TIMEOUT
-                print("[Chitti] stay_awake=True (idle timeout paused)", flush=True)
+                print("[Navya] stay_awake=True (idle timeout paused)", flush=True)
                 speak_with_captions(hud, "Staying awake, Admin.", runtime_dir)
                 continue
             if _cmd_clean in ("resume timeout", "enable timeout", "auto sleep", "normal sleep"):
                 stay_awake = False
                 idle_deadline = time.monotonic() + IDLE_TIMEOUT
-                print("[Chitti] stay_awake=False (idle timeout active)", flush=True)
+                print("[Navya] stay_awake=False (idle timeout active)", flush=True)
                 speak_with_captions(hud, "Auto sleep resumed, Admin.", runtime_dir)
                 continue
             _quick_sites = {
@@ -553,21 +549,21 @@ def main():
                                 _reply_msg = f"Opened {_label} in Brave Origin, but focus returned: {_fout or _fres.returncode}."
                         else:
                             _reply_msg = f"Opened {_label} in Brave Origin, Admin."
-                    print(f"[Chitti] Fast-opened {_label} in {_b} (addr={_addr or None})", flush=True)
+                    print(f"[Navya] Fast-opened {_label} in {_b} (addr={_addr or None})", flush=True)
                     messages.append({"role": "user", "content": user_text})
                     messages.append({"role": "assistant", "content": _reply_msg})
                     speak_with_captions(hud, _reply_msg, runtime_dir)
                 else:
-                    print("[Chitti] ERROR: brave-origin/brave not found in PATH", flush=True)
+                    print("[Navya] ERROR: brave-origin/brave not found in PATH", flush=True)
                 idle_deadline = time.monotonic() + IDLE_TIMEOUT
                 continue
-            if normalized in ("bye", "goodbye", "exit", "sleep", "close", "shutdown chitti", "go to sleep"):
+            if normalized in ("bye", "goodbye", "exit", "sleep", "close", "shutdown navya", "go to sleep"):
                 speak_with_captions(hud, "Standing by, Admin.", runtime_dir)
                 break
 
             action, direct_reply = route_command(user_text, hud)
             if action is not None:
-                print(f"Chitti [OS]: {direct_reply}", flush=True)
+                print(f"Navya [OS]: {direct_reply}", flush=True)
                 messages.append({"role": "user", "content": user_text})
                 messages.append({"role": "assistant", "content": direct_reply})
                 speak_with_captions(hud, direct_reply, runtime_dir)
@@ -577,14 +573,14 @@ def main():
                 continue
 
             if is_agent_request(user_text):
-                print(f"Chitti [Agent]: {user_text}", flush=True)
+                print(f"Navya [Agent]: {user_text}", flush=True)
                 reply = run_agent(client, user_text, hud, runtime_dir, stop_event, history=messages)
-                print(f"Chitti [Agent Reply]: {reply}", flush=True)
+                print(f"Navya [Agent Reply]: {reply}", flush=True)
                 if stop_event.is_set():
                     break
             else:
-                reply = ask_chitti(client, messages + [{"role": "user", "content": user_text}])
-                print(f"Chitti: {reply}", flush=True)
+                reply = ask_navya(client, messages + [{"role": "user", "content": user_text}])
+                print(f"Navya: {reply}", flush=True)
 
             messages.append({"role": "user", "content": user_text})
             messages.append({"role": "assistant", "content": reply})

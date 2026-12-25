@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-STATE_DIR = Path.home() / ".local" / "state" / "chitti"
+STATE_DIR = Path.home() / ".local" / "state" / "navya"
 MEMORY_FILE = STATE_DIR / "system_memory.json"
 BACKUPS_DIR = STATE_DIR / "backups"
 
@@ -148,7 +148,7 @@ class SystemMemory:
             "installed_packages_count": pkg_count,
             "available_tools": found_bins,
             "config_directories": config_dirs,
-            "chitti_project_dir": str(Path(__file__).resolve().parent.parent),
+            "navya_project_dir": str(Path(__file__).resolve().parent.parent),
             "backups_dir": str(BACKUPS_DIR),
         }
         self.data["system_facts"] = facts

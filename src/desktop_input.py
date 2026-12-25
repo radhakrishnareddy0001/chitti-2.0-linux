@@ -18,7 +18,7 @@ try:
 except ImportError:
     Image = None
 
-AUDIT_LOG_PATH = Path.home() / "Downloads" / "chitti_agent_audit.log"
+AUDIT_LOG_PATH = Path.home() / "Downloads" / "navya_agent_audit.log"
 
 SENSITIVE_WINDOW_TERMS = (
     "hyprpolkitagent",
@@ -314,7 +314,7 @@ class AuditLogger:
 
     def start_session(self, user_prompt, readonly):
         ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        bwrap_tag = " + BWRAP SANDBOX" if os.environ.get("CHITTI_BWRAP_TEST", "0").strip() == "1" else ""
+        bwrap_tag = " + BWRAP SANDBOX" if os.environ.get("NAVYA_BWRAP_TEST", "0").strip() == "1" else ""
         mode = "READ-ONLY (dry-run)" if readonly else f"GUARDED (3-tier shell + Zenity + pkexec{bwrap_tag})"
         eq_bar = "=" * 72
         dash_bar = "-" * 72
@@ -431,7 +431,7 @@ class DesktopController:
         if self._stopped():
             return False, "Aborted by Admin kill switch."
         if self.readonly:
-            return False, "Read-only mode active (CHITTI_AGENT_READONLY=1)."
+            return False, "Read-only mode active (NAVYA_AGENT_READONLY=1)."
         if not shutil.which("zenity"):
             return False, "zenity is not installed (failing closed)."
         safe_body = str(body or "").strip()[:1200]
@@ -513,7 +513,7 @@ class DesktopController:
         if self._stopped():
             return "BLOCKED", "Aborted by Admin kill switch."
         if self.readonly:
-            return "DRY_RUN", "Read-only mode active (CHITTI_AGENT_READONLY=1)."
+            return "DRY_RUN", "Read-only mode active (NAVYA_AGENT_READONLY=1)."
         if check_sensitive:
             if self._confirming:
                 return "BLOCKED", "Refused synthetic input while confirmation dialog is open."
@@ -531,8 +531,8 @@ class DesktopController:
         return "OK", ""
 
     def _kill_tagged_descendants(self, job_id):
-        # Terminate same-UID processes (including setsid-detached children) tagged with CHITTI_JOB_ID.
-        needle = f"CHITTI_JOB_ID={job_id}\x00".encode("utf-8")
+        # Terminate same-UID processes (including setsid-detached children) tagged with NAVYA_JOB_ID.
+        needle = f"NAVYA_JOB_ID={job_id}\x00".encode("utf-8")
         my_uid = os.getuid()
         my_pid = os.getpid()
         targets = []
@@ -583,8 +583,8 @@ class DesktopController:
     def _build_bwrap_cmd(self, cmd_str):
         if not shutil.which("bwrap"):
             return None, "bwrap is not installed."
-        sandbox_raw = os.environ.get("CHITTI_BWRAP_DIR", "").strip()
-        sandbox_dir = Path(os.path.expanduser(sandbox_raw)) if sandbox_raw else (HOME_DIR / "chitti-sandbox")
+        sandbox_raw = os.environ.get("NAVYA_BWRAP_DIR", "").strip()
+        sandbox_dir = Path(os.path.expanduser(sandbox_raw)) if sandbox_raw else (HOME_DIR / "navya-sandbox")
         sandbox_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(sandbox_dir, 0o700)
 
@@ -625,7 +625,7 @@ class DesktopController:
 
         if tier == "ask":
             approved, confirm_msg = self.confirm_action(
-                "Chitti: Confirm Shell Command",
+                "Navya: Confirm Shell Command",
                 f"Allow this shell command?\n\n{cmd_str}\n\nReason: {reason}",
                 timeout=30,
             )
@@ -637,7 +637,7 @@ class DesktopController:
         except (TypeError, ValueError):
             limit = 30
 
-        bwrap_mode = os.environ.get("CHITTI_BWRAP_TEST", "0").strip() == "1"
+        bwrap_mode = os.environ.get("NAVYA_BWRAP_TEST", "0").strip() == "1"
         if bwrap_mode:
             argv, bwrap_err = self._build_bwrap_cmd(cmd_str)
             if argv is None:
@@ -647,7 +647,7 @@ class DesktopController:
 
         job_id = uuid.uuid4().hex
         env = os.environ.copy()
-        env["CHITTI_JOB_ID"] = job_id
+        env["NAVYA_JOB_ID"] = job_id
 
         proc = None
         try:
@@ -696,7 +696,7 @@ class DesktopController:
             return status, f"Would request admin auth via pkexec for: {cmd_str}. {msg}"
 
         approved, confirm_msg = self.confirm_action(
-            "Chitti: Confirm Admin (Root) Command",
+            "Navya: Confirm Admin (Root) Command",
             (
                 f"Run this command as ROOT via pkexec?\n\n{cmd_str}\n\n"
                 "Note: Once authenticated as root, Super+Alt+C cannot stop the root process."
@@ -797,7 +797,7 @@ class DesktopController:
 
         text_content = str(content)
         approved, confirm_msg = self.confirm_action(
-            "Chitti: Confirm File Write",
+            "Navya: Confirm File Write",
             f"Write {len(text_content)} characters to:\n{target}\n\nPreview:\n{text_content[:300]}",
             timeout=30,
         )
