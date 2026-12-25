@@ -47,18 +47,27 @@ VAD_END_PROB = 0.35
 VAD_START_HITS = 2
 
 AGENT_TRIGGER_PATTERNS = (
-    r"\b(open|launch|close|restart|kill|start|stop|enable|disable|install|uninstall|update)\b",
-    r"\b(click|type|press|scroll|drag|move|navigate|search|play|go\s+to)\b",
-    r"\b(mouse|cursor|keyboard|screenshot|screen|windows?|focus|tab|browser|brave|youtube|whatsapp|gemini|video)\b",
-    r"\b(run|execute|command|terminal|bash|fish|shell|sudo|admin|pkexec|systemctl|pacman)\b",
-    r"\b(settings?|config|configuration|modify|change|edit|write|create|delete|remove|read|list|file|folder|directory)\b",
-    r"\b(explore|learn|inspect|understand|scan|remember|forget|memory|optimize|fix|debug)\b",
-    r"\b(wifi|bluetooth|brightness|battery|network|service|agent)\b",
+    r"\b(open|launch|close|restart|kill|enable|disable|install|uninstall|update)\b",
+    r"\b(click|type|press|scroll|drag|navigate|go\s+to)\b",
+    r"\b(start|stop)\s+(the\s+)?(service|daemon|app|server|ollama|wifi|bluetooth|recording|timer|brave|kitty|obsidian)\b",
+    r"\bplay\s+.+\b(youtube|video|song|music|track|spotify)\b|\bplay\s+(music|video|youtube)\b",
+    r"\b(list|read|show|check|edit|write|create|delete|remove|move|rename|copy)\s+(my\s+|the\s+|this\s+|all\s+)?(files?|folders?|dir(?:ector(?:y|ies))?|windows?|tabs?|processes|apps?|packages|configs?|settings?|notes?|logs?|pdf|document|[\w.~/-]+\.[a-z0-9]{1,6})\b",
+    r"\b(delete|remove|move|rename|copy)\b.*\b(file|folder|directory|[\w.~/-]+\.[a-z0-9]{1,6})\b",
+    r"\b(delete|remove|move|rename|copy)[a-z0-9_.-]+\.[a-z0-9]{1,6}\b",
+    r"\b(find|locate|similar)\b.*\b(file|folder|directory|dot\s+[a-z0-9]{2,4})\b",
+    r"\b(home|downloads?|desktop|documents?)\s+(folder|directory)\b",
+    r"\b(change|set|modify|switch)\s+(my\s+|the\s+)?(wallpaper|volume|brightness|workspace|window|tab|theme|config|settings?|wifi|bluetooth|audio|display|monitor|screen)\b",
+    r"\bsearch\s+(on\s+|in\s+)?(youtube|google|brave|browser|web|files?|folder)\b",
+    r"\b(mouse|cursor|keyboard|screenshot|my\s+screen|on\s+screen|windows?|focus|tab|browser|brave|youtube|whatsapp|gemini)\b",
+    r"\b(run|execute)\s+(a\s+|the\s+|this\s+|that\s+)?(command|script|bash|shell|tool|it|df|ls|ps|sleep|uptime|free|du|nvidia|pacman|systemctl|ping|grep|find|cat|head|tail|mv|cp|rm|chmod|git|python|ollama)\b",
+    r"\b(terminal|bash|fish|shell|sudo|pkexec|systemctl|pacman|paru)\b",
+    r"\b(storage|disk|space|ram|vram|cpu|gpu|temp(?:erature)?|uptime|battery|brightness|volume|audio|wifi|bluetooth|network|ip\s+address|processes|service)\b",
+    r"\b(remember\s+(that|this|to)|forget\s+(that|this|my)|scan\s+(my\s+)?system|learn\s+(my\s+)?system)\b",
 )
 
 
 def is_agent_request(user_text):
-    lower = re.sub(r"[^a-z0-9 ]+", " ", user_text.lower())
+    lower = re.sub(r"[^a-z0-9 ./~_-]+", " ", user_text.lower())
     return any(re.search(pat, lower) for pat in AGENT_TRIGGER_PATTERNS)
 
 
@@ -314,8 +323,9 @@ def ask_chitti(client, messages):
         "content": (
             "You are Chitti 2.0, Admin personal offline Linux voice assistant on CachyOS Hyprland. "
             "Address the user as Admin and reply concisely in 1 to 3 spoken sentences. "
-            "You have a full desktop agent with screen vision, shell, pkexec admin auth, file editing with backups, mouse/keyboard control, and persistent system memory. "
-            "For plain chat turns without tools, never pretend you executed an action; tell Admin to rephrase with the action verb so the agent runs it.\n\n"
+            "You are currently in CHAT-ONLY mode with ZERO tools and NO access to files, terminal, or screen. "
+            "NEVER claim you scanned, checked, found, opened, moved, or deleted anything. "
+            "If Admin asks for a file or system action, say only that no tool ran and ask them to restate the command.\n\n"
             + mem_ctx
         ),
     }
