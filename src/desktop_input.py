@@ -3,10 +3,12 @@ import datetime
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
 import time
+import uuid
 from pathlib import Path
 
 from system_memory import BACKUPS_DIR, ensure_state_dirs
@@ -27,6 +29,80 @@ SENSITIVE_WINDOW_TERMS = (
     "hyprlock",
     "swaylock",
     "caelestia-lock",
+    "zenity",
+)
+
+TERMINAL_WINDOW_TERMS = (
+    "kitty",
+    "alacritty",
+    "foot",
+    "wezterm",
+    "konsole",
+    "ghostty",
+    "gnome-terminal",
+    "xfce4-terminal",
+    "xterm",
+    "urxvt",
+    "tilix",
+    "terminator",
+    "rio",
+)
+
+# Read-only commands allowed to auto-run without confirmation (NO cat/head).
+SAFE_SHELL_BINS = frozenset({
+    "ls",
+    "df",
+    "du",
+    "free",
+    "uptime",
+    "ps",
+    "pwd",
+    "whoami",
+    "uname",
+    "nvidia-smi",
+})
+
+# Destructive binaries always blocked in command position.
+BLOCKED_SHELL_BINS = frozenset({
+    "rm",
+    "dd",
+    "shred",
+    "wipefs",
+    "fdisk",
+    "parted",
+})
+
+SHELL_WRAPPER_BINS = frozenset({
+    "sudo",
+    "pkexec",
+    "doas",
+    "env",
+    "command",
+    "nohup",
+    "nice",
+    "ionice",
+    "time",
+})
+
+SHELL_METACHARS = set(";|&<>`$\n\r()")
+SHELL_GLOBCHARS = set("*?[")
+
+HOME_DIR = Path.home()
+PROTECTED_DIRS = (
+    HOME_DIR / ".ssh",
+    HOME_DIR / ".gnupg",
+    HOME_DIR / ".config" / "BraveSoftware",
+    HOME_DIR / ".config" / "google-chrome",
+    HOME_DIR / ".config" / "chromium",
+    HOME_DIR / ".mozilla",
+    HOME_DIR / ".config" / "gh",
+    HOME_DIR / ".aws",
+    HOME_DIR / ".kube",
+    HOME_DIR / ".local" / "share" / "keyrings",
+)
+PROTECTED_FILES = (
+    HOME_DIR / ".netrc",
+    HOME_DIR / ".git-credentials",
 )
 
 ALLOWED_APPS = {
@@ -90,6 +166,17 @@ KEY_NAME_MAP = {
     "f9": "F9", "f10": "F10", "f11": "F11", "f12": "F12",
 }
 
+BLOCKED_KEY_COMBOS = frozenset({
+    (frozenset({"logo"}), "return"),
+    (frozenset({"logo", "shift"}), "return"),
+    (frozenset({"logo"}), "t"),
+    (frozenset({"ctrl", "alt"}), "t"),
+    (frozenset(), "delete"),
+    (frozenset({"shift"}), "delete"),
+    (frozenset({"ctrl", "alt"}), "delete"),
+    (frozenset({"logo", "alt"}), "c"),
+})
+
 SECRET_PATTERN = re.compile(
     r"(?i)\b(password|passwd|secret|token|api[_-]?key|otp|pin)\s*([:=])\s*\S+"
 )
@@ -97,6 +184,104 @@ SECRET_PATTERN = re.compile(
 
 def redact_text(value):
     return SECRET_PATTERN.sub(r"\1\2[REDACTED]", str(value))
+
+
+def is_secret_path(raw_path):
+    # Check both raw and symlink-resolved paths against protected secret locations.
+    txt = str(raw_path or "").strip()
+    if not txt:
+        return False, ""
+    expanded = Path(os.path.expanduser(os.path.expandvars(txt)))
+    candidates = []
+    try:
+        candidates.append(Path(os.path.abspath(expanded)))
+    except OSError:
+        pass
+    try:
+        candidates.append(expanded.resolve(strict=False))
+    except OSError:
+        pass
+    for cand in candidates:
+        for pdir in PROTECTED_DIRS:
+            for target_dir in (pdir, pdir.resolve(strict=False)):
+                try:
+                    if cand == target_dir or cand.is_relative_to(target_dir):
+                        return True, str(pdir)
+                except ValueError:
+                    pass
+        for pfile in PROTECTED_FILES:
+            if cand == pfile or cand == pfile.resolve(strict=False):
+                return True, str(pfile)
+    return False, ""
+
+
+def _extract_command_token(tokens):
+    # Return (basename, remaining_tokens) skipping VAR=val and wrapper binaries.
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tok):
+            i += 1
+            continue
+        base = os.path.basename(tok)
+        if base in SHELL_WRAPPER_BINS:
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-"):
+                i += 1
+            continue
+        return base, tokens[i + 1 :]
+    return "", []
+
+
+def classify_shell_command(cmd_str):
+    # Classify a shell command into (run|ask|block, reason).
+    raw = str(cmd_str or "").strip()
+    if not raw:
+        return "block", "Empty command."
+
+    segments = re.split(r"(?:&&|\|\||[;|\n\r])", raw)
+    for seg in segments:
+        seg = seg.strip()
+        if not seg:
+            continue
+        try:
+            tokens = shlex.split(seg)
+        except ValueError:
+            return "ask", "Unbalanced quotes or complex shell syntax; requires confirmation."
+        if not tokens:
+            continue
+        base, rest = _extract_command_token(tokens)
+        if base in BLOCKED_SHELL_BINS or base.startswith("mkfs"):
+            return "block", f"Destructive command blocked ({base})."
+        if base == "find" and any(t == "-delete" for t in rest):
+            return "block", "Destructive find -delete blocked."
+        for arg in tokens[1:]:
+            if not arg.startswith("-"):
+                secret, matched = is_secret_path(arg)
+                if secret:
+                    return "block", f"Access to protected secret path blocked ({matched})."
+
+    if any(ch in SHELL_METACHARS for ch in raw) or any(ch in SHELL_GLOBCHARS for ch in raw):
+        return "ask", "Shell metacharacters or globs require Admin approval."
+
+    try:
+        parts = shlex.split(raw)
+    except ValueError:
+        return "ask", "Complex shell syntax requires Admin approval."
+
+    if not parts:
+        return "block", "Empty command."
+
+    first_base = os.path.basename(parts[0])
+    if first_base in SAFE_SHELL_BINS:
+        for arg in parts[1:]:
+            if not arg.startswith("-"):
+                secret, matched = is_secret_path(arg)
+                if secret:
+                    return "block", f"Access to protected secret path blocked ({matched})."
+        return "run", f"Safe read-only command ({first_base})."
+
+    return "ask", f"Command {first_base} requires Admin approval."
 
 
 def run_cmd(args, timeout=10):
@@ -129,7 +314,8 @@ class AuditLogger:
 
     def start_session(self, user_prompt, readonly):
         ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        mode = "READ-ONLY (dry-run)" if readonly else "FULL ACCESS (user + pkexec admin gate)"
+        bwrap_tag = " + BWRAP SANDBOX" if os.environ.get("CHITTI_BWRAP_TEST", "0").strip() == "1" else ""
+        mode = "READ-ONLY (dry-run)" if readonly else f"GUARDED (3-tier shell + Zenity + pkexec{bwrap_tag})"
         eq_bar = "=" * 72
         dash_bar = "-" * 72
         block = (
@@ -166,6 +352,7 @@ class DesktopController:
         self.readonly = readonly
         self.stop_event = stop_event
         self.lua_config = self._detect_lua_config()
+        self._confirming = False
 
     def _detect_lua_config(self):
         res = run_cmd(["hyprctl", "status"], timeout=3)
@@ -231,6 +418,65 @@ class DesktopController:
                 return True, term.strip()
         return False, ""
 
+    def is_terminal_window(self, win_info=None):
+        info = win_info or self.get_active_window_info()
+        cls_val = info.get("class", "").lower()
+        for term in TERMINAL_WINDOW_TERMS:
+            if term in cls_val:
+                return True, term
+        return False, ""
+
+    def confirm_action(self, title, body, timeout=30):
+        # Fail-closed Zenity confirmation dialog (default Cancel, 30s timeout, --no-markup).
+        if self._stopped():
+            return False, "Aborted by Admin kill switch."
+        if self.readonly:
+            return False, "Read-only mode active (CHITTI_AGENT_READONLY=1)."
+        if not shutil.which("zenity"):
+            return False, "zenity is not installed (failing closed)."
+        safe_body = str(body or "").strip()[:1200]
+        cmd = [
+            "zenity",
+            "--question",
+            f"--title={title}",
+            f"--text={safe_body}",
+            "--no-markup",
+            "--default-cancel",
+            f"--timeout={int(timeout)}",
+        ]
+        self._confirming = True
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                shell=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            _, stderr = proc.communicate(timeout=int(timeout) + 5)
+            if proc.returncode == 0:
+                return True, "Approved by Admin."
+            if proc.returncode == 5:
+                return False, f"Confirmation timed out after {int(timeout)}s (denied)."
+            if proc.returncode == 1:
+                return False, "Denied by Admin."
+            err_msg = (stderr or "").strip()[:200] or "denied"
+            return False, f"Confirmation dialog failed (exit={proc.returncode}): {err_msg}."
+        except subprocess.TimeoutExpired:
+            if proc is not None:
+                self._kill_proc_group(proc)
+            return False, f"Confirmation timed out after {int(timeout)}s (denied)."
+        except KeyboardInterrupt:
+            if proc is not None:
+                self._kill_proc_group(proc)
+            raise
+        except Exception as exc:
+            return False, f"Confirmation dialog error (denied): {exc}"
+        finally:
+            self._confirming = False
+
     def capture_screenshot(self):
         if not shutil.which("grim"):
             return None, "grim is not installed."
@@ -263,45 +509,152 @@ class DesktopController:
         )
         return str(shot_path), msg
 
-    def _guard_live(self, check_sensitive=True):
+    def _guard_live(self, check_sensitive=True, check_terminal=False):
         if self._stopped():
             return "BLOCKED", "Aborted by Admin kill switch."
         if self.readonly:
             return "DRY_RUN", "Read-only mode active (CHITTI_AGENT_READONLY=1)."
         if check_sensitive:
-            blocked, term = self.is_sensitive_window()
+            if self._confirming:
+                return "BLOCKED", "Refused synthetic input while confirmation dialog is open."
+            win_info = self.get_active_window_info()
+            blocked, term = self.is_sensitive_window(win_info)
             if blocked:
                 return "BLOCKED", f"Refused synthetic input while sensitive window is focused ({term})."
+            if check_terminal:
+                is_term, term_name = self.is_terminal_window(win_info)
+                if is_term:
+                    return (
+                        "BLOCKED",
+                        f"Refused synthetic keyboard input while terminal ({term_name}) is focused. Use run_shell instead.",
+                    )
         return "OK", ""
 
-    def _kill_proc_group(self, proc):
+    def _kill_tagged_descendants(self, job_id):
+        # Terminate same-UID processes (including setsid-detached children) tagged with CHITTI_JOB_ID.
+        needle = f"CHITTI_JOB_ID={job_id}\x00".encode("utf-8")
+        my_uid = os.getuid()
+        my_pid = os.getpid()
+        targets = []
+        proc_root = Path("/proc")
+        try:
+            for entry in proc_root.iterdir():
+                if not entry.name.isdigit():
+                    continue
+                pid = int(entry.name)
+                if pid == my_pid:
+                    continue
+                try:
+                    if entry.stat().st_uid != my_uid:
+                        continue
+                    if needle in (entry / "environ").read_bytes():
+                        targets.append(pid)
+                except OSError:
+                    continue
+        except OSError:
+            return
+        for pid in targets:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if targets:
+            time.sleep(0.3)
+            for pid in targets:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+
+    def _kill_proc_group(self, proc, job_id=None):
         try:
             os.killpg(proc.pid, signal.SIGTERM)
-            proc.wait(timeout=2.0)
+            proc.wait(timeout=1.5)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
+        if job_id:
+            self._kill_tagged_descendants(job_id)
+
+    def _build_bwrap_cmd(self, cmd_str):
+        if not shutil.which("bwrap"):
+            return None, "bwrap is not installed."
+        sandbox_raw = os.environ.get("CHITTI_BWRAP_DIR", "").strip()
+        sandbox_dir = Path(os.path.expanduser(sandbox_raw)) if sandbox_raw else (HOME_DIR / "chitti-sandbox")
+        sandbox_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(sandbox_dir, 0o700)
+
+        args = [
+            "bwrap",
+            "--ro-bind", "/", "/",
+            "--ro-bind", str(HOME_DIR), str(HOME_DIR),
+            "--dev", "/dev",
+            "--proc", "/proc",
+            "--tmpfs", "/tmp",
+            "--bind", str(sandbox_dir), str(sandbox_dir),
+            "--chdir", str(sandbox_dir),
+            "--unshare-net",
+            "--new-session",
+            "--die-with-parent",
+        ]
+        for pdir in PROTECTED_DIRS:
+            if pdir.exists():
+                args.extend(["--tmpfs", str(pdir)])
+        for pfile in PROTECTED_FILES:
+            if pfile.is_file():
+                args.extend(["--ro-bind", "/dev/null", str(pfile)])
+        args.extend(["/usr/bin/bash", "-c", cmd_str])
+        return args, ""
 
     def run_shell(self, command, timeout=30):
         cmd_str = str(command or "").strip()
         if not cmd_str:
             return "ERROR", "Empty command."
+
+        tier, reason = classify_shell_command(cmd_str)
+        if tier == "block":
+            return "BLOCKED", reason
+
         status, msg = self._guard_live(check_sensitive=False)
         if status != "OK":
-            return status, f"Would run bash command: {cmd_str}. {msg}"
+            return status, f"Would run bash command ({tier}): {cmd_str}. {msg}"
+
+        if tier == "ask":
+            approved, confirm_msg = self.confirm_action(
+                "Chitti: Confirm Shell Command",
+                f"Allow this shell command?\n\n{cmd_str}\n\nReason: {reason}",
+                timeout=30,
+            )
+            if not approved:
+                return "BLOCKED", confirm_msg
+
         try:
             limit = max(1, min(120, int(timeout)))
         except (TypeError, ValueError):
             limit = 30
+
+        bwrap_mode = os.environ.get("CHITTI_BWRAP_TEST", "0").strip() == "1"
+        if bwrap_mode:
+            argv, bwrap_err = self._build_bwrap_cmd(cmd_str)
+            if argv is None:
+                return "ERROR", bwrap_err
+        else:
+            argv = ["/usr/bin/bash", "-lc", cmd_str]
+
+        job_id = uuid.uuid4().hex
+        env = os.environ.copy()
+        env["CHITTI_JOB_ID"] = job_id
+
         proc = None
         try:
             proc = subprocess.Popen(
-                ["/usr/bin/bash", "-lc", cmd_str],
+                argv,
                 shell=False,
+                env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -310,19 +663,19 @@ class DesktopController:
             stdout, stderr = proc.communicate(timeout=limit)
             parts = []
             if stdout and stdout.strip():
-                parts.append(f"STDOUT: {stdout.strip()[:2200]}")
+                parts.append(f"STDOUT: {stdout.strip()[:1400]}")
             if stderr and stderr.strip():
-                parts.append(f"STDERR: {stderr.strip()[:900]}")
+                parts.append(f"STDERR: {stderr.strip()[:600]}")
             body = " | ".join(parts) if parts else "(no output)"
             tag = "EXECUTED" if proc.returncode == 0 else "ERROR"
             return tag, f"exit={proc.returncode} | {body}"
         except subprocess.TimeoutExpired:
             if proc is not None:
-                self._kill_proc_group(proc)
+                self._kill_proc_group(proc, job_id)
             return "ERROR", f"Command timed out after {limit}s and was killed."
         except KeyboardInterrupt:
             if proc is not None:
-                self._kill_proc_group(proc)
+                self._kill_proc_group(proc, job_id)
             raise
         except Exception as exc:
             return "ERROR", str(exc)
@@ -333,13 +686,31 @@ class DesktopController:
             return "ERROR", "Empty admin command."
         if not shutil.which("pkexec"):
             return "ERROR", "pkexec is not installed."
+
+        tier, reason = classify_shell_command(cmd_str)
+        if tier == "block":
+            return "BLOCKED", reason
+
         status, msg = self._guard_live(check_sensitive=False)
         if status != "OK":
             return status, f"Would request admin auth via pkexec for: {cmd_str}. {msg}"
+
+        approved, confirm_msg = self.confirm_action(
+            "Chitti: Confirm Admin (Root) Command",
+            (
+                f"Run this command as ROOT via pkexec?\n\n{cmd_str}\n\n"
+                "Note: Once authenticated as root, Super+Alt+C cannot stop the root process."
+            ),
+            timeout=30,
+        )
+        if not approved:
+            return "BLOCKED", confirm_msg
+
         try:
             limit = max(10, min(180, int(timeout)))
         except (TypeError, ValueError):
             limit = 90
+
         proc = None
         try:
             proc = subprocess.Popen(
@@ -358,16 +729,16 @@ class DesktopController:
                 return "BLOCKED", f"Admin auth failed (exit=127): {err_txt}"
             parts = []
             if stdout and stdout.strip():
-                parts.append(f"STDOUT: {stdout.strip()[:2200]}")
+                parts.append(f"STDOUT: {stdout.strip()[:1400]}")
             if stderr and stderr.strip():
-                parts.append(f"STDERR: {stderr.strip()[:900]}")
+                parts.append(f"STDERR: {stderr.strip()[:600]}")
             body = " | ".join(parts) if parts else "(no output)"
             tag = "EXECUTED" if proc.returncode == 0 else "ERROR"
             return tag, f"exit={proc.returncode} | {body}"
         except subprocess.TimeoutExpired:
             if proc is not None:
                 self._kill_proc_group(proc)
-            return "ERROR", f"Admin command timed out after {limit}s."
+            return "ERROR", f"Admin command timed out after {limit}s (root child may still need manual stop)."
         except KeyboardInterrupt:
             if proc is not None:
                 self._kill_proc_group(proc)
@@ -376,6 +747,9 @@ class DesktopController:
             return "ERROR", str(exc)
 
     def list_dir(self, path="~"):
+        secret, matched = is_secret_path(path)
+        if secret:
+            return "BLOCKED", f"Refused to list protected secret directory: {matched}"
         target = Path(os.path.expanduser(str(path or "~")))
         if not target.exists():
             return "ERROR", f"Path does not exist: {target}"
@@ -390,6 +764,9 @@ class DesktopController:
             return "ERROR", str(exc)
 
     def read_file(self, path, max_chars=5000):
+        secret, matched = is_secret_path(path)
+        if secret:
+            return "BLOCKED", f"Refused to read protected secret path: {matched}"
         target = Path(os.path.expanduser(str(path or "")))
         if not target.is_file():
             return "ERROR", f"File not found: {target}"
@@ -406,16 +783,31 @@ class DesktopController:
             return "ERROR", str(exc)
 
     def write_file(self, path, content):
-        target = Path(os.path.expanduser(str(path or "")))
         if not str(path or "").strip():
             return "ERROR", "Empty file path."
+        secret, matched = is_secret_path(path)
+        if secret:
+            return "BLOCKED", f"Refused to write protected secret path: {matched}"
+        target = Path(os.path.expanduser(str(path or "")))
+        if target.is_symlink():
+            return "BLOCKED", f"Refused to write through symlink: {target}"
         status, msg = self._guard_live(check_sensitive=False)
         if status != "OK":
             return status, f"Would write {len(str(content))} chars to {target}. {msg}"
+
+        text_content = str(content)
+        approved, confirm_msg = self.confirm_action(
+            "Chitti: Confirm File Write",
+            f"Write {len(text_content)} characters to:\n{target}\n\nPreview:\n{text_content[:300]}",
+            timeout=30,
+        )
+        if not approved:
+            return "BLOCKED", confirm_msg
+
         backup_note = "new file (no backup needed)"
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            if target.is_file() and not target.is_symlink():
+            if target.is_file():
                 ensure_state_dirs()
                 ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
                 backup_name = f"{target.name}.{ts}.bak"
@@ -423,8 +815,11 @@ class DesktopController:
                 shutil.copy2(target, backup_path)
                 os.chmod(backup_path, 0o600)
                 backup_note = f"backup={backup_path}"
-            target.write_text(str(content), encoding="utf-8")
-            return "EXECUTED", f"Wrote {len(str(content))} chars to {target} ({backup_note})."
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(target, flags, 0o644)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text_content)
+            return "EXECUTED", f"Wrote {len(text_content)} chars to {target} ({backup_note})."
         except OSError as exc:
             return "ERROR", str(exc)
 
@@ -502,15 +897,12 @@ class DesktopController:
         is_brave = key in ("brave", "brave-origin", "brave origin", "browser") or ("brave" in key and "origin" in key)
 
         if target_url is not None or is_brave:
-            import json as _json
-            import time as _time
-
             def _find_brave_windows():
                 res = run_cmd(["hyprctl", "clients", "-j"], timeout=3)
                 if res.returncode != 0:
                     return []
                 try:
-                    data = _json.loads(res.stdout)
+                    data = json.loads(res.stdout)
                 except Exception:
                     return []
                 if not isinstance(data, list):
@@ -525,7 +917,7 @@ class DesktopController:
                 if not re.fullmatch(r"0x[0-9a-fA-F]+", str(addr or "")):
                     return False, f"invalid window address: {addr!r}"
                 if self.lua_config:
-                    disp_cmd = ["hyprctl", "dispatch", "hl.dsp.focus({ window = " + _json.dumps(f"address:{addr}") + " })"]
+                    disp_cmd = ["hyprctl", "dispatch", "hl.dsp.focus({ window = " + json.dumps(f"address:{addr}") + " })"]
                 else:
                     disp_cmd = ["hyprctl", "dispatch", "focuswindow", f"address:{addr}"]
                 res = run_cmd(disp_cmd, timeout=5)
@@ -560,10 +952,10 @@ class DesktopController:
                         _site_label, _site_kw = _lbl, _kw
                         break
 
-                deadline = _time.monotonic() + 4.0
+                deadline = time.monotonic() + 4.0
                 hit = None
                 matched_site = False
-                while _time.monotonic() < deadline:
+                while time.monotonic() < deadline:
                     wins = _find_brave_windows()
                     if wins:
                         hit = wins[0]
@@ -574,7 +966,7 @@ class DesktopController:
                                 break
                         if matched_site:
                             break
-                    _time.sleep(0.25)
+                    time.sleep(0.25)
 
                 if hit is not None:
                     focused, focus_out = _focus_addr(hit.get("address", ""))
@@ -616,8 +1008,8 @@ class DesktopController:
             except Exception as exc:
                 return "ERROR", f"Failed to start {brave_bin}: {exc}"
 
-            deadline = _time.monotonic() + 4.0
-            while _time.monotonic() < deadline:
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
                 wins = _find_brave_windows()
                 if wins:
                     win = wins[0]
@@ -626,15 +1018,13 @@ class DesktopController:
                     ws = (win.get("workspace") or {}).get("name", "?")
                     focus_note = "" if focused else (" (Warning: focus failed: " + (focus_out if focus_out else "no output") + ")")
                     return "EXECUTED", f"Launched {brave_bin} (workspace {ws}, title: {title!r}).{focus_note}"
-                _time.sleep(0.25)
+                time.sleep(0.25)
             return "ERROR", f"Started {brave_bin}, but no Brave window appeared within 4 seconds."
 
         candidates = ALLOWED_APPS.get(key)
         cmd = self._resolve_app_cmd(candidates) if candidates else None
-        if cmd is None and shutil.which(key):
-            cmd = [key]
         if cmd is None:
-            return "ERROR", f"Executable not found for {app_name}. Try run_shell with the exact command name."
+            return "BLOCKED", f"App {app_name} is not in ALLOWED_APPS. Use run_shell (requires approval) to run other commands."
         label = " ".join(cmd)
         status, msg = self._guard_live(check_sensitive=False)
         if status != "OK":
@@ -733,7 +1123,7 @@ class DesktopController:
             return "ERROR", "Nothing to type."
         if len(cleaned) > 1000:
             return "BLOCKED", "Text exceeds 1000-character safety cap."
-        status, msg = self._guard_live(check_sensitive=True)
+        status, msg = self._guard_live(check_sensitive=True, check_terminal=True)
         if status != "OK":
             return status, f"Would type {len(cleaned)} chars (enter={bool(press_enter)}). {msg}"
         if not shutil.which("wtype"):
@@ -749,11 +1139,6 @@ class DesktopController:
         combo = re.sub(r"\s+", "", str(key_combo or "").lower())
         if not combo:
             return "ERROR", "Empty key combo."
-        status, msg = self._guard_live(check_sensitive=True)
-        if status != "OK":
-            return status, f"Would press key combo {combo}. {msg}"
-        if not shutil.which("wtype"):
-            return "ERROR", "wtype is not installed."
         parts = combo.split("+")
         key_part = parts[-1]
         raw_mods = parts[:-1]
@@ -764,6 +1149,13 @@ class DesktopController:
                 return "ERROR", f"Unknown modifier: {m}"
             mods.append(mapped)
         key_sym = KEY_NAME_MAP.get(key_part, key_part)
+        if (frozenset(mods), key_sym.lower()) in BLOCKED_KEY_COMBOS:
+            return "BLOCKED", f"Shortcut {combo} is blocked for safety (terminal/delete/kill-switch guard)."
+        status, msg = self._guard_live(check_sensitive=True, check_terminal=True)
+        if status != "OK":
+            return status, f"Would press key combo {combo}. {msg}"
+        if not shutil.which("wtype"):
+            return "ERROR", "wtype is not installed."
         args = ["wtype"]
         for mod in mods:
             args.extend(["-M", mod])

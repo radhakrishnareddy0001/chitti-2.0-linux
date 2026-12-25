@@ -220,7 +220,9 @@ def route_command(user_text, hud):
         return "reply", msg
 
     # 5. Live Hardware Probes (Read-Before-Speak)
-    if any(w in text for w in ("gpu", "vram", "temperature", "temp", "ram usage", "memory usage", "system stats", "system status")):
+    has_file_op = bool(re.search(r"\b(delete|remove|move|rename|copy|slash|file|folder|directory)\b", text))
+    is_hw_probe = bool(re.search(r"\b(gpu|vram|temperature|(?:gpu|cpu|system|laptop)\s+temp|ram\s+usage|memory\s+usage|system\s+stats|system\s+status)\b", text))
+    if is_hw_probe and not has_file_op:
         _, msg = get_system_stats()
         return "reply", msg
 

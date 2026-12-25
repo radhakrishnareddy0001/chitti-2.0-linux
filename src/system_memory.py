@@ -211,7 +211,6 @@ class SystemMemory:
             f"- Home: {f_home} | User shell: {f_lsh} | run_shell uses: {f_rsh}",
             f"- Monitor: {f_mon} | Packages: {f_pkgs}",
             f"- Available tools: {tools_str}",
-            f"- ~/.config dirs: {cfgs_str}",
         ]
         lessons = self.data.get("learned_lessons", [])[-8:]
         if lessons:
