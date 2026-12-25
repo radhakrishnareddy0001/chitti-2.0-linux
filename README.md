@@ -1,6 +1,6 @@
 # Navya (Cachy Linux)
 
-Offline, privacy-focused voice assistant and desktop agent for CachyOS / Hyprland (Wayland), built with a split-layer GTK4 liquid-drop glass HUD (`navya-hud` + `navya-glow`), local Whisper STT, Piper TTS, `qwen3.5:4b` vision and tool calling, persistent local memory, and a tokenized loopback web Trainer Console.
+Offline, privacy-focused voice assistant and desktop agent for CachyOS / Hyprland (Wayland), built with a split-layer GTK4 liquid-drop glass HUD (`navya-hud` + `navya-glow`), local Whisper STT, Kokoro-ONNX (`bf_emma`), `qwen3.5:4b` vision and tool calling, persistent local memory, and a tokenized loopback web Trainer Console.
 
 ## Architecture
 
@@ -53,6 +53,21 @@ navya-linux/
 - **Rotating perimeter border glow:** Draws a continuous 360-degree rotating color ribbon around the screen frame with a transient spawn bloom on wake and a join pulse as the drop settles.
 - **Edge & color customization:** Configure the spawn edge via `NAVYA_HUD_EDGE`, customize border color palettes via `NAVYA_GLOW_PALETTE` (or live `palette` stdin commands), and hide or restore overlays on demand via `hide_overlay` / `show_overlay`.
 
+## Voice Engine & Naturalness (Kokoro-ONNX)
+
+Navya upgrades from Piper to **Kokoro-ONNX** (`kokoro-v1.0.fp16.onnx`, 156 MB FP16) using the **`bf_emma`** (crisp British English) voice profile:
+
+- **Natural, Expressive Speech:** Smooth intonation, realistic phrasing, and warm cadence instead of flat or robotic offline TTS—running 100% locally on CPU.
+- **Zero-Lag Startup:** The ONNX model preloads asynchronously in the background while Ollama initializes.
+- **Round-Robin Wake Rotation:** Cycles sequentially through pre-rendered `bf_emma` wake clips (*"Go ahead, Admin."*, *"Listening, Admin."*, *"Ready, Admin."*) tracked in `~/.local/state/navya/wake_index` so prompts never repeat back-to-back.
+- **Customisable Voice & Speed:** Override `NAVYA_VOICE`, `NAVYA_LANG`, `NAVYA_TTS_SPEED`, or `NAVYA_MODELS_DIR` via environment variables (place `kokoro-v1.0.fp16.onnx` and `voices-v1.0.bin` in `~/.local/share/navya/models/`).
+
+## Security & Guardrails (v0.6.0)
+
+- **3-Tier Shell Execution:** Safe read-only probes (`df`, `free`, `ls`, `ps`, `uptime`, `nvidia-smi`) auto-run; destructive commands (`rm`, `dd`, `shred`, `wipefs`, `fdisk`, `parted`, `find -delete`) and secret paths (`~/.ssh`, `~/.gnupg`, browser profiles, keyrings) are hard-blocked; all other commands require fail-closed **Zenity** confirmation (Cancel focused by default, 30s timeout).
+- **Bubblewrap Sandbox Mode:** Set `NAVYA_BWRAP_TEST=1` to run shell commands inside an isolated `bwrap` namespace (`~/navya-sandbox`, read-only `/`, unshared network, hidden secret dirs).
+- **Kill Switch & Audit Trail:** `Super + Alt + C` cleanly terminates active sessions and child process groups; every agent step is logged to `~/Downloads/navya_agent_audit.log`.
+
 ## Requirements
 
 - **OS / Compositor:** CachyOS (or Arch-based Linux) running Hyprland on Wayland.
@@ -66,12 +81,12 @@ navya-linux/
 
 ### Option A: Single-File Release Wrapper (`.sh`)
 
-Download `navya-v0.5.1.sh` and `navya-v0.5.1.sh.sha256` from the GitHub Releases page:
+Download `navya-v0.6.0.sh` and `navya-v0.6.0.sh.sha256` from the GitHub Releases page:
 
 ```fish
-chmod +x navya-v0.5.1.sh
-sha256sum -c navya-v0.5.1.sh.sha256
-./navya-v0.5.1.sh
+chmod +x navya-v0.6.0.sh
+sha256sum -c navya-v0.6.0.sh.sha256
+./navya-v0.6.0.sh
 ```
 
 Useful wrapper flags: `--install` (default, installs to `~/.local/share/navya-linux` and `~/.local/bin`), `--run`, `--demo-hud`, `--check`, `--print-hypr`, `--dir <path>`, `--extract-only`, and `--uninstall`.
@@ -163,7 +178,7 @@ All mutable state stays outside this Git repository:
 
 ## Known Limitations
 
-- **English-only speech pipeline:** `qwen3.5:4b` supports multilingual text, but `faster-whisper` (`small.en`) and Piper (`en_US-ryan-medium`) currently expect English (use Romanized Tenglish rather than Telugu script until swapping to multilingual Whisper and a Telugu Piper voice).
+- **English-only speech pipeline:** `qwen3.5:4b` supports multilingual text, but `faster-whisper` (`small.en`) and Kokoro-ONNX (`en_US-ryan-medium`) currently expect English (use Romanized Tenglish rather than Telugu script until swapping to multilingual Whisper and a Telugu Kokoro-ONNX voice).
 - **Default idle timeout:** Voice mode sleeps after `IDLE_TIMEOUT = 45.0` seconds of silence unless paused with `stay awake` / `presentation mode` (changing the numeric default requires editing `IDLE_TIMEOUT` in `src/navya.py`).
 - **Small vision model accuracy:** `qwen3.5:4b` handles coarse targets reasonably well, though small UI controls can miss and the agent runs up to `MAX_STEPS = 12` per request.
 - **One Polkit agent per session:** Keep only one graphical Polkit agent running (for example `polkit-gnome-authentication-agent-1` or `hyprpolkitagent`), as launching a second typically conflicts.
