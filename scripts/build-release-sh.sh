@@ -22,28 +22,28 @@ trap cleanup EXIT
 
 PAYLOAD="${TMP_BUILD}/payload.tar.gz"
 STUB="${TMP_BUILD}/stub.sh"
-OUT_NAME="chitti-2.0-${TAG}.sh"
+OUT_NAME="navya-${TAG}.sh"
 OUT_FILE="dist/${OUT_NAME}"
 SHA_FILE="dist/${OUT_NAME}.sha256"
 
 # Extract only committed tracked files from the tag (excludes .bak, __pycache__, .git, logs)
-git archive --format=tar --prefix="chitti-2.0-linux/" "$TAG" | tar -x -C "$TMP_BUILD"
+git archive --format=tar --prefix="navya-linux/" "$TAG" | tar -x -C "$TMP_BUILD"
 
-# Replace hardcoded PROJECT_DIR in packaged toggle-chitti.sh so any install path works
-TOGGLE_FILE="${TMP_BUILD}/chitti-2.0-linux/scripts/toggle-chitti.sh"
-if [ -f "$TOGGLE_FILE" ] && grep -q '^PROJECT_DIR="\$HOME/Projects/chitti-2\.0-linux"[[:space:]]*$' "$TOGGLE_FILE"; then
-    sed -i 's|^PROJECT_DIR="\$HOME/Projects/chitti-2\.0-linux"[[:space:]]*$|PROJECT_DIR="${CHITTI_HOME:-$(cd "$(dirname "$(readlink -f "$0")")/.." \&\& pwd)}"|' "$TOGGLE_FILE"
-    echo "==> Patched hardcoded PROJECT_DIR in packaged scripts/toggle-chitti.sh"
+# Replace hardcoded PROJECT_DIR in packaged toggle-navya.sh so any install path works
+TOGGLE_FILE="${TMP_BUILD}/navya-linux/scripts/toggle-navya.sh"
+if [ -f "$TOGGLE_FILE" ] && grep -q '^PROJECT_DIR="\$HOME/Projects/navya-2\.0-linux"[[:space:]]*$' "$TOGGLE_FILE"; then
+    sed -i 's|^PROJECT_DIR="\$HOME/Projects/navya-2\.0-linux"[[:space:]]*$|PROJECT_DIR="${NAVYA_HOME:-$(cd "$(dirname "$(readlink -f "$0")")/.." \&\& pwd)}"|' "$TOGGLE_FILE"
+    echo "==> Patched hardcoded PROJECT_DIR in packaged scripts/toggle-navya.sh"
 fi
 
-tar -czf "$PAYLOAD" -C "$TMP_BUILD" "chitti-2.0-linux"
+tar -czf "$PAYLOAD" -C "$TMP_BUILD" "navya-linux"
 
 cat > "$STUB" <<'STUB_EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
 VERSION="__VERSION__"
-INSTALL_DIR="${CHITTI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/chitti-2.0-linux}"
+INSTALL_DIR="${NAVYA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/navya-linux}"
 BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 MODE="install"
 EXTRACT_TMP=""
@@ -57,13 +57,13 @@ trap cleanup EXIT
 
 usage() {
     cat <<EOF
-Chitti 2.0 (${VERSION}) — Self-Extracting Linux Wrapper
+Navya (${VERSION}) — Self-Extracting Linux Wrapper
 
 Usage: $(basename "$0") [options]
 
 Modes:
   --install         Extract to install dir, check deps, create launchers (default)
-  --run             Run Chitti directly (uses installed dir, or temp dir if not installed)
+  --run             Run Navya directly (uses installed dir, or temp dir if not installed)
   --demo-hud        Run the liquid-drop glass HUD demo (no install needed)
   --extract-only    Extract files to --dir without creating launchers
   --check           Check Arch/CachyOS runtime dependencies only
@@ -155,22 +155,22 @@ check_deps() {
 
 print_hypr_snippet() {
     local target="$1"
-    local toggle_path="${target}/scripts/toggle-chitti.sh"
+    local toggle_path="${target}/scripts/toggle-navya.sh"
     cat <<EOF
--- Chitti 2.0 (${VERSION}) — add to ~/.config/caelestia/hypr-user.lua
+-- Navya (${VERSION}) — add to ~/.config/caelestia/hypr-user.lua
 hl.on("hyprland.start", function()
     hl.exec_cmd("systemctl --user start hyprpolkitagent")
 end)
 
 hl.layer_rule({
-    match = { namespace = "chitti-hud" },
+    match = { namespace = "navya-hud" },
     blur = true,
     ignore_alpha = 0.2,
     no_anim = true,
 })
 
 hl.layer_rule({
-    match = { namespace = "chitti-glow" },
+    match = { namespace = "navya-glow" },
     blur = false,
     no_anim = true,
 })
@@ -178,7 +178,7 @@ hl.layer_rule({
 hl.bind(
     "SUPER + ALT + C",
     hl.dsp.exec_cmd("${toggle_path}"),
-    { description = "Toggle Chitti 2.0 Voice Assistant" }
+    { description = "Toggle Navya Voice Assistant" }
 )
 EOF
 }
@@ -193,8 +193,8 @@ extract_payload() {
     fi
     EXTRACT_TMP="$(mktemp -d)"
     tail -n +"$archive_line" "$0" | tar -xzf - -C "$EXTRACT_TMP"
-    if [ ! -d "${EXTRACT_TMP}/chitti-2.0-linux" ]; then
-        echo "ERROR: Archive did not contain expected chitti-2.0-linux/ directory." >&2
+    if [ ! -d "${EXTRACT_TMP}/navya-linux" ]; then
+        echo "ERROR: Archive did not contain expected navya-linux/ directory." >&2
         exit 1
     fi
     if [ -e "$dest" ]; then
@@ -203,8 +203,8 @@ extract_payload() {
         mv "$dest" "$backup"
     fi
     mkdir -p "$dest"
-    cp -a "${EXTRACT_TMP}/chitti-2.0-linux/." "$dest/"
-    for f in "$dest"/scripts/*.sh "$dest"/src/hud.py "$dest"/src/chitti.py; do
+    cp -a "${EXTRACT_TMP}/navya-linux/." "$dest/"
+    for f in "$dest"/scripts/*.sh "$dest"/src/hud.py "$dest"/src/navya.py; do
         [ -f "$f" ] && chmod +x "$f"
     done
     rm -rf "$EXTRACT_TMP"
@@ -222,10 +222,10 @@ if [ "$MODE" = "print-hypr" ]; then
 fi
 
 if [ "$MODE" = "uninstall" ]; then
-    rm -f "${BIN_DIR}/chitti-2.0" "${BIN_DIR}/chitti-2.0-toggle"
+    rm -f "${BIN_DIR}/navya" "${BIN_DIR}/navya-toggle"
     echo "==> Removed launchers in ${BIN_DIR}."
     echo "    App files (delete manually if desired): ${INSTALL_DIR}"
-    echo "    User memory/state preserved at: ${XDG_STATE_HOME:-$HOME/.local/state}/chitti"
+    echo "    User memory/state preserved at: ${XDG_STATE_HOME:-$HOME/.local/state}/navya"
     exit 0
 fi
 
@@ -236,16 +236,16 @@ if [ "$MODE" = "demo-hud" ]; then
     archive_line="$(awk '/^__ARCHIVE_BELOW__$/ {print NR + 1; exit 0; }' "$0")"
     EXTRACT_TMP="$(mktemp -d)"
     tail -n +"$archive_line" "$0" | tar -xzf - -C "$EXTRACT_TMP"
-    /usr/bin/python "${EXTRACT_TMP}/chitti-2.0-linux/src/hud.py" --demo
+    /usr/bin/python "${EXTRACT_TMP}/navya-linux/src/hud.py" --demo
     exit 0
 fi
 
 if [ "$MODE" = "run" ]; then
-    if [ -x "${INSTALL_DIR}/.venv/bin/python" ] && [ -f "${INSTALL_DIR}/src/chitti.py" ]; then
-        export CHITTI_HOME="$INSTALL_DIR"
+    if [ -x "${INSTALL_DIR}/.venv/bin/python" ] && [ -f "${INSTALL_DIR}/src/navya.py" ]; then
+        export NAVYA_HOME="$INSTALL_DIR"
         cd "$INSTALL_DIR"
-        exec "${INSTALL_DIR}/.venv/bin/python" "${INSTALL_DIR}/src/chitti.py"
-    elif [ -f "${INSTALL_DIR}/src/chitti.py" ]; then
+        exec "${INSTALL_DIR}/.venv/bin/python" "${INSTALL_DIR}/src/navya.py"
+    elif [ -f "${INSTALL_DIR}/src/navya.py" ]; then
         echo "ERROR: Python virtualenv not found at ${INSTALL_DIR}/.venv/bin/python." >&2
         echo "       Create it first (for example: cd ${INSTALL_DIR} && python -m venv .venv && .venv/bin/pip install numpy ollama sounddevice faster-whisper pillow piper-tts)." >&2
         exit 1
@@ -253,16 +253,16 @@ if [ "$MODE" = "run" ]; then
     archive_line="$(awk '/^__ARCHIVE_BELOW__$/ {print NR + 1; exit 0; }' "$0")"
     EXTRACT_TMP="$(mktemp -d)"
     tail -n +"$archive_line" "$0" | tar -xzf - -C "$EXTRACT_TMP"
-    export CHITTI_HOME="${EXTRACT_TMP}/chitti-2.0-linux"
-    if [ -f "${CHITTI_HOME}/scripts/chitti.sh" ]; then
-        bash "${CHITTI_HOME}/scripts/chitti.sh"
+    export NAVYA_HOME="${EXTRACT_TMP}/navya-linux"
+    if [ -f "${NAVYA_HOME}/scripts/navya.sh" ]; then
+        bash "${NAVYA_HOME}/scripts/navya.sh"
     else
-        /usr/bin/python "${CHITTI_HOME}/src/chitti.py"
+        /usr/bin/python "${NAVYA_HOME}/src/navya.py"
     fi
     exit 0
 fi
 
-echo "==> Installing Chitti 2.0 (${VERSION}) to ${INSTALL_DIR}"
+echo "==> Installing Navya (${VERSION}) to ${INSTALL_DIR}"
 extract_payload "$INSTALL_DIR"
 
 if [ "$MODE" = "extract-only" ]; then
@@ -278,34 +278,34 @@ fi
 mkdir -p "$BIN_DIR"
 escaped_dir="$(printf '%q' "$INSTALL_DIR")"
 
-cat > "${BIN_DIR}/chitti-2.0" <<EOF
+cat > "${BIN_DIR}/navya" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 APP_DIR=${escaped_dir}
-export CHITTI_HOME="\${APP_DIR}"
+export NAVYA_HOME="\${APP_DIR}"
 cd "\${APP_DIR}"
 if [ -x "\${APP_DIR}/.venv/bin/python" ]; then
-    exec "\${APP_DIR}/.venv/bin/python" "\${APP_DIR}/src/chitti.py" "\$@"
+    exec "\${APP_DIR}/.venv/bin/python" "\${APP_DIR}/src/navya.py" "\$@"
 fi
 echo "ERROR: Python virtualenv not found at \${APP_DIR}/.venv/bin/python." >&2
 echo "       Set up .venv inside \${APP_DIR} first." >&2
 exit 1
 EOF
-chmod +x "${BIN_DIR}/chitti-2.0"
+chmod +x "${BIN_DIR}/navya"
 
-if [ -f "${INSTALL_DIR}/scripts/toggle-chitti.sh" ]; then
-    cat > "${BIN_DIR}/chitti-2.0-toggle" <<EOF
+if [ -f "${INSTALL_DIR}/scripts/toggle-navya.sh" ]; then
+    cat > "${BIN_DIR}/navya-toggle" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 APP_DIR=${escaped_dir}
-export CHITTI_HOME="\${APP_DIR}"
-exec bash "\${APP_DIR}/scripts/toggle-chitti.sh" "\$@"
+export NAVYA_HOME="\${APP_DIR}"
+exec bash "\${APP_DIR}/scripts/toggle-navya.sh" "\$@"
 EOF
-    chmod +x "${BIN_DIR}/chitti-2.0-toggle"
+    chmod +x "${BIN_DIR}/navya-toggle"
 fi
 
-echo "    [OK] Installed launcher: ${BIN_DIR}/chitti-2.0"
-[ -f "${BIN_DIR}/chitti-2.0-toggle" ] && echo "    [OK] Installed toggle wrapper: ${BIN_DIR}/chitti-2.0-toggle"
+echo "    [OK] Installed launcher: ${BIN_DIR}/navya"
+[ -f "${BIN_DIR}/navya-toggle" ] && echo "    [OK] Installed toggle wrapper: ${BIN_DIR}/navya-toggle"
 
 check_deps
 
@@ -318,12 +318,12 @@ elif [ -f "${INSTALL_DIR}/requirements.txt" ]; then
 fi
 echo "    2. Hyprland Lua rules (preview): $(basename "$0") --print-hypr --dir ${INSTALL_DIR}"
 echo "       Then reload: hyprctl reload && hyprctl configerrors"
-if [ -f "${INSTALL_DIR}/config/com.chitti.os-control.policy" ]; then
+if [ -f "${INSTALL_DIR}/config/com.navya.os-control.policy" ]; then
     echo "    3. Optional Polkit policy (keeps auth_admin gate):"
-    echo "       sudo install -m 644 ${INSTALL_DIR}/config/com.chitti.os-control.policy /usr/share/polkit-1/actions/"
+    echo "       sudo install -m 644 ${INSTALL_DIR}/config/com.navya.os-control.policy /usr/share/polkit-1/actions/"
 fi
 echo "    4. Test HUD demo: $(basename "$0") --demo-hud --dir ${INSTALL_DIR}"
-echo "    5. Launch Chitti: chitti-2.0   (ensure ${BIN_DIR} is in your PATH)"
+echo "    5. Launch Navya: navya   (ensure ${BIN_DIR} is in your PATH)"
 exit 0
 __ARCHIVE_BELOW__
 STUB_EOF

@@ -29,8 +29,8 @@ from gi.repository import (
 )
 
 # === Visual and Physics Config (edit freely) ===
-ORIGIN_EDGE = os.environ.get("CHITTI_HUD_EDGE", "top").strip().lower()
-GLOW_PALETTE_DEFAULT = os.environ.get("CHITTI_GLOW_PALETTE", "neon").strip().lower()
+ORIGIN_EDGE = os.environ.get("NAVYA_HUD_EDGE", "top").strip().lower()
+GLOW_PALETTE_DEFAULT = os.environ.get("NAVYA_GLOW_PALETTE", "neon").strip().lower()
 
 # Drop & spring physics
 PINCH_TIME = 0.15          # Seconds attached to bezel before droplet breaks free
@@ -477,23 +477,23 @@ def paint_feathered_segment(cr, trap_pts, col_grad, make_mask_fn, rect_fn, s0, s
 
 
 STATE_CONFIG = {
-    "booting": {"width": 200.0, "label": "Chitti 2.0", "accent": "primary"},
+    "booting": {"width": 200.0, "label": "Navya", "accent": "primary"},
     "listening": {"width": 420.0, "label": "Listening...", "accent": "primary"},
     "thinking": {"width": 320.0, "label": "Thinking...", "accent": "secondary"},
-    "speaking": {"width": 420.0, "label": "Chitti 2.0", "accent": "tertiary"},
+    "speaking": {"width": 420.0, "label": "Navya", "accent": "tertiary"},
     "auth": {"width": 350.0, "label": "Admin Auth...", "accent": "secondary"},
     "acting": {"width": 440.0, "label": "Acting...", "accent": "tertiary"},
     "closing": {"width": 46.0, "label": "", "accent": "primary"},
 }
 
 
-class ChittiHUD(Gtk.Application):
+class NavyaHUD(Gtk.Application):
     CANVAS_W = 680
     CANVAS_H = 300
 
     def __init__(self, demo=False):
         super().__init__(
-            application_id="org.chitti.hud",
+            application_id="org.navya.hud",
             flags=Gio.ApplicationFlags.NON_UNIQUE,
         )
         self.demo = demo
@@ -506,7 +506,7 @@ class ChittiHUD(Gtk.Application):
         self.from_top = ORIGIN_EDGE != "bottom"
 
         self.state = "booting"
-        self.label = "Chitti 2.0"
+        self.label = "Navya"
         self.caption = ""
         self.last_caption = ""
         self.target_w = STATE_CONFIG["booting"]["width"]
@@ -622,7 +622,7 @@ class ChittiHUD(Gtk.Application):
         self.glow_win.connect("map", self.on_glow_map)
 
         LayerShell.init_for_window(self.glow_win)
-        LayerShell.set_namespace(self.glow_win, "chitti-glow")
+        LayerShell.set_namespace(self.glow_win, "navya-glow")
         LayerShell.set_layer(self.glow_win, LayerShell.Layer.OVERLAY)
         LayerShell.set_anchor(self.glow_win, LayerShell.Edge.TOP, True)
         LayerShell.set_anchor(self.glow_win, LayerShell.Edge.BOTTOM, True)
@@ -649,7 +649,7 @@ class ChittiHUD(Gtk.Application):
         self.hud_win.connect("map", self.on_hud_map)
 
         LayerShell.init_for_window(self.hud_win)
-        LayerShell.set_namespace(self.hud_win, "chitti-hud")
+        LayerShell.set_namespace(self.hud_win, "navya-hud")
         LayerShell.set_layer(self.hud_win, LayerShell.Layer.OVERLAY)
         if self.from_top:
             LayerShell.set_anchor(self.hud_win, LayerShell.Edge.TOP, True)
@@ -738,7 +738,7 @@ class ChittiHUD(Gtk.Application):
                     0.20 + 0.78 * abs(math.sin(t * 9.5 + i * 0.55))
                     for i in range(self.num_bars)
                 ]
-                GLib.idle_add(self.set_state, "speaking", "Chitti 2.0", bars, text)
+                GLib.idle_add(self.set_state, "speaking", "Navya", bars, text)
                 time.sleep(0.045)
 
         time.sleep(1.1)
@@ -1242,5 +1242,5 @@ class ChittiHUD(Gtk.Application):
 
 
 if __name__ == "__main__":
-    app = ChittiHUD(demo="--demo" in sys.argv)
+    app = NavyaHUD(demo="--demo" in sys.argv)
     app.run(None)

@@ -160,7 +160,7 @@ def get_system_stats():
 
 def lock_screen_gated(hud):
     ok = authorize_polkit(
-        "com.chitti.os-control.lock",
+        "com.navya.os-control.lock",
         hud,
         "Enter your system password to lock the screen.",
     )

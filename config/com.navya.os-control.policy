@@ -3,9 +3,9 @@
  "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
-  <action id="com.chitti.os-control.lock">
-    <description>Lock screen via Chitti 2.0</description>
-    <message>Admin authentication is required for Chitti 2.0 to lock your screen</message>
+  <action id="com.navya.os-control.lock">
+    <description>Lock screen via Navya</description>
+    <message>Admin authentication is required for Navya to lock your screen</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
