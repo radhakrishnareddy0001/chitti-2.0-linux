@@ -191,5 +191,8 @@ All mutable state stays outside this Git repository:
 
 ## License
 
-Copyright © 2026 Radha Krishna Reddy. **All Rights Reserved.**  
-This repository is public for portfolio and demonstration purposes only. Copying, modifying, or redistributing any part of this codebase without written permission is prohibited.
+Copyright © 2026 Radha Krishna Reddy. **All Rights Reserved.**
+
+This repository is public for portfolio, demonstration, and evaluation purposes. Unauthorized copying, redistribution, or commercial use without prior written permission is prohibited.
+
+Interested in suggesting improvements or contributing? Feel free to open an Issue or submit a Pull Request on GitHub.
