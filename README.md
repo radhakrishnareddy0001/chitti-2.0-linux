@@ -188,3 +188,8 @@ All mutable state stays outside this Git repository:
 - **Default idle timeout:** Voice mode sleeps after `IDLE_TIMEOUT = 45.0` seconds of silence unless paused with `stay awake` / `presentation mode` (changing the numeric default requires editing `IDLE_TIMEOUT` in `src/navya.py`).
 - **Small vision model accuracy:** `qwen3.5:4b` handles coarse targets reasonably well, though small UI controls can miss and the agent runs up to `MAX_STEPS = 12` per request.
 - **One Polkit agent per session:** Keep only one graphical Polkit agent running (for example `polkit-gnome-authentication-agent-1` or `hyprpolkitagent`), as launching a second typically conflicts.
+
+## License
+
+Copyright © 2026 Radha Krishna Reddy. **All Rights Reserved.**  
+This repository is public for portfolio and demonstration purposes only. Copying, modifying, or redistributing any part of this codebase without written permission is prohibited.
