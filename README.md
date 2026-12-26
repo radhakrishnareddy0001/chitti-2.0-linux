@@ -2,6 +2,12 @@
 
 Offline, privacy-focused voice assistant and desktop agent for CachyOS / Hyprland (Wayland), built with a split-layer GTK4 liquid-drop glass HUD (`navya-hud` + `navya-glow`), local Whisper STT, Kokoro-ONNX (`bf_emma`), `qwen3.5:4b` vision and tool calling, persistent local memory, and a tokenized loopback web Trainer Console.
 
+## Demo
+
+> Live demo on CachyOS / Hyprland showing the native GTK4 Wayland HUD, real-time terminal transcript, local Ollama Q&A, Kokoro-ONNX (`bf_emma`) TTS, and fast browser routing — 100% offline.
+
+https://github.com/user-attachments/assets/9e93c123-8a27-46ad-8e76-c83cce93b13b
+
 ## Architecture
 
 - **Zero-idle lifecycle:** Ollama starts on loopback (`127.0.0.1:11434`) only while Navya or the Trainer Console is active, then shuts down when dismissed so VRAM returns to idle (`OLLAMA_KEEP_ALIVE=0`).
